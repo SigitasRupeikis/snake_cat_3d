@@ -3,6 +3,9 @@ use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use macroquad::prelude::*;
 use std::f32::consts::{PI, TAU};
 
+pub const MAXC: i32 = 36;
+pub const MAXR: i32 = 28;
+
 pub fn hash(x: i32, y: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(374761393).wrapping_add((y as u32).wrapping_mul(668265263));
     h = (h ^ (h >> 13)).wrapping_mul(1274126177);
@@ -219,7 +222,7 @@ pub fn make_rune() -> Texture2D {
 
 /// Neutral grey stone floor (tinted per level with the vertex colour). Rune tiles are baked in.
 pub fn make_floor(cols: i32, rows: i32) -> Texture2D {
-    let ts = 48usize;
+    let ts = 40usize;
     let w = cols as usize * ts;
     let h = rows as usize * ts;
     let mut b = Buf::new(w, h, [0, 0, 0, 255]);
@@ -472,7 +475,7 @@ impl Gfx {
             paw: make_paw(),
             ring: make_ring(),
             rune: make_rune(),
-            floor: make_floor(cols, rows),
+            floor: make_floor(MAXC, MAXR),
             sp: gen_sphere(9, 16),
         }
     }
@@ -610,7 +613,12 @@ impl Gfx {
         self.quad(tex, [p(-1.0, -1.0), p(1.0, -1.0), p(1.0, 1.0), p(-1.0, 1.0)], color);
     }
     pub fn floor_quad(&self, cols: f32, rows: f32, color: Color) {
-        self.quad(&self.floor, [vec3(0.0, 0.0, 0.0), vec3(cols, 0.0, 0.0), vec3(cols, 0.0, rows), vec3(0.0, 0.0, rows)], color);
+        let u = cols / MAXC as f32;
+        let v = rows / MAXR as f32;
+        let c: [u8; 4] = color.into();
+        let pts = [(vec3(0.0, 0.0, 0.0), vec2(0.0, 0.0)), (vec3(cols, 0.0, 0.0), vec2(u, 0.0)), (vec3(cols, 0.0, rows), vec2(u, v)), (vec3(0.0, 0.0, rows), vec2(0.0, v))];
+        let vs: Vec<Vertex> = pts.iter().map(|(p, uv)| Vertex { position: *p, uv: *uv, color: c, normal: vec4(0.0, 1.0, 0.0, 0.0) }).collect();
+        draw_mesh(&Mesh { vertices: vs, indices: vec![0, 1, 2, 0, 2, 3], texture: Some(self.floor.clone()) });
     }
     pub fn plain_quad(&self, c: Vec3, half: f32, color: Color) {
         let vs: Vec<Vertex> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]

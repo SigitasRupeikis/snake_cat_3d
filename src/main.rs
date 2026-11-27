@@ -8,14 +8,10 @@ use macroquad::color::hsl_to_rgb;
 use macroquad::prelude::*;
 use std::f32::consts::{PI, TAU};
 
-const COLS: i32 = 28;
-const ROWS: i32 = 20;
 const SW: f32 = 1100.0;
 const SH: f32 = 720.0;
 const HUD: f32 = 62.0;
 const MUSIC_VOL: f32 = 0.5;
-const FCX: f32 = COLS as f32 / 2.0;
-const FCZ: f32 = ROWS as f32 / 2.0;
 
 fn window_conf() -> Conf {
     Conf {
@@ -98,6 +94,7 @@ struct Particle {
     color: Color,
     grav: f32,
     kind: u8, // 0 dot, 1 heart, 2 sparkle, 3 fur puff, 4 wisp
+    spin: f32,
 }
 struct Ring {
     pos: Vec3,
@@ -145,6 +142,8 @@ struct Sounds {
     chest: Sound,
     hurt: Sound,
     gem: Sound,
+    portal: Sound,
+    spit: Sound,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -251,12 +250,176 @@ struct Pickup {
     kind: Pick,
     mv: f32,
 }
+#[derive(PartialEq, Clone, Copy)]
+enum EKind {
+    Wisp,
+    Bat,
+    Golem,
+    Turret,
+}
 struct Enemy {
     cell: IVec2,
     prev: IVec2,
     mv: f32,
     age: f32,
+    kind: EKind,
+    hp: i32,
+    stun: f32,
+    shoot: f32,
+    flash: f32,
 }
+struct Spore {
+    pos: Vec3,
+    dir: Vec3,
+    life: f32,
+}
+struct Boulder {
+    a: IVec2,
+    b: IVec2,
+    t: f32,
+    dir: f32,
+    spd: f32,
+}
+struct Layout {
+    cols: i32,
+    rows: i32,
+    name: &'static str,
+    blocks: Vec<IVec2>,
+    spikes: Vec<IVec2>,
+    tunnels: Vec<(IVec2, IVec2)>,
+    boulders: Vec<(IVec2, IVec2)>,
+}
+
+fn wall_h(l: &mut Layout, x0: i32, x1: i32, y: i32) {
+    for x in x0..=x1 {
+        l.blocks.push(ivec2(x, y));
+    }
+}
+fn wall_v(l: &mut Layout, x: i32, y0: i32, y1: i32) {
+    for y in y0..=y1 {
+        l.blocks.push(ivec2(x, y));
+    }
+}
+
+fn make_layout(level: u32) -> Layout {
+    let idx = ((level - 1) % 5) as usize;
+    let (cols, rows, name) = [
+        (28, 20, "MOONLIT LIBRARY"),
+        (20, 20, "CRYSTAL GARDEN"),
+        (34, 22, "GRAND HALL"),
+        (24, 16, "WINDING CORRIDOR"),
+        (30, 26, "MOON COURT"),
+    ][idx];
+    let mut l = Layout { cols, rows, name, blocks: vec![], spikes: vec![], tunnels: vec![], boulders: vec![] };
+    match idx {
+        0 => {
+            for p in [ivec2(6, 5), ivec2(6, 14), ivec2(21, 5), ivec2(21, 14)] {
+                l.blocks.push(p);
+            }
+            wall_h(&mut l, 12, 15, 6);
+            wall_h(&mut l, 12, 15, 13);
+        }
+        1 => {
+            wall_v(&mut l, 10, 1, 6);
+            wall_v(&mut l, 10, 13, 18);
+            wall_h(&mut l, 13, 17, 10);
+            for p in [ivec2(4, 4), ivec2(15, 4), ivec2(4, 15), ivec2(15, 15)] {
+                l.blocks.push(p);
+            }
+            for p in [ivec2(8, 8), ivec2(11, 8), ivec2(8, 12), ivec2(11, 12)] {
+                l.spikes.push(p);
+            }
+            l.tunnels.push((ivec2(2, 2), ivec2(17, 17)));
+            l.tunnels.push((ivec2(2, 17), ivec2(17, 2)));
+        }
+        2 => {
+            wall_h(&mut l, 6, 14, 6);
+            wall_h(&mut l, 19, 27, 6);
+            wall_h(&mut l, 6, 14, 16);
+            wall_h(&mut l, 19, 27, 16);
+            for p in [ivec2(16, 9), ivec2(17, 9), ivec2(16, 13), ivec2(17, 13)] {
+                l.blocks.push(p);
+            }
+            for p in [ivec2(16, 11), ivec2(17, 11), ivec2(15, 11), ivec2(18, 11)] {
+                l.spikes.push(p);
+            }
+            l.tunnels.push((ivec2(2, 2), ivec2(31, 19)));
+            l.tunnels.push((ivec2(2, 19), ivec2(31, 2)));
+            l.boulders.push((ivec2(3, 8), ivec2(30, 8)));
+            l.boulders.push((ivec2(3, 14), ivec2(30, 14)));
+        }
+        3 => {
+            wall_v(&mut l, 15, 0, 10);
+            wall_v(&mut l, 19, 5, 15);
+            for p in [ivec2(4, 3), ivec2(4, 13), ivec2(8, 3), ivec2(8, 13)] {
+                l.blocks.push(p);
+            }
+            for p in [ivec2(21, 2), ivec2(21, 3), ivec2(22, 2), ivec2(22, 3), ivec2(21, 12), ivec2(22, 12)] {
+                l.spikes.push(p);
+            }
+            l.tunnels.push((ivec2(1, 1), ivec2(22, 14)));
+            l.tunnels.push((ivec2(1, 14), ivec2(22, 1)));
+            l.boulders.push((ivec2(17, 1), ivec2(17, 14)));
+        }
+        _ => {
+            wall_h(&mut l, 11, 20, 8);
+            wall_h(&mut l, 11, 20, 17);
+            wall_v(&mut l, 11, 8, 17);
+            wall_v(&mut l, 20, 8, 17);
+            l.blocks.retain(|b| !((b.y == 8 || b.y == 17) && (b.x == 15 || b.x == 16)) && !((b.x == 11 || b.x == 20) && (b.y == 12 || b.y == 13)));
+            for p in [ivec2(14, 11), ivec2(17, 11), ivec2(14, 14), ivec2(17, 14), ivec2(15, 12), ivec2(16, 13)] {
+                l.spikes.push(p);
+            }
+            for p in [ivec2(5, 6), ivec2(5, 19), ivec2(24, 6), ivec2(24, 19)] {
+                l.blocks.push(p);
+            }
+            l.tunnels.push((ivec2(2, 2), ivec2(15, 13)));
+            l.tunnels.push((ivec2(27, 23), ivec2(16, 12)));
+            l.boulders.push((ivec2(3, 4), ivec2(27, 4)));
+            l.boulders.push((ivec2(3, 22), ivec2(27, 22)));
+            l.boulders.push((ivec2(4, 2), ivec2(4, 23)));
+            l.boulders.push((ivec2(25, 2), ivec2(25, 23)));
+        }
+    }
+    if level > 5 {
+        let extra = ((level - 5) * 2).min(24);
+        for _ in 0..extra {
+            l.blocks.push(ivec2(rand::gen_range(1, cols - 1), rand::gen_range(1, rows - 1)));
+        }
+        for _ in 0..((level - 5).min(8)) {
+            l.spikes.push(ivec2(rand::gen_range(1, cols - 1), rand::gen_range(1, rows - 1)));
+        }
+    }
+    let sx = cols / 4 + 2;
+    let sy = rows / 2;
+    let in_zone = |c: &IVec2| (c.y - sy).abs() <= 1 && c.x <= sx + 3;
+    l.blocks.retain(|c| !in_zone(c));
+    l.spikes.retain(|c| !in_zone(c));
+    let blocks = l.blocks.clone();
+    l.spikes.retain(|c| !blocks.contains(c));
+    let tun: Vec<IVec2> = l.tunnels.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    l.blocks.retain(|c| !tun.contains(c));
+    l.spikes.retain(|c| !tun.contains(c));
+    l
+}
+
+fn spike_ext(t: f32, c: IVec2) -> f32 {
+    let ph = (t + hash(c.x * 5 + 1, c.y * 3 + 2) * 3.2) % 3.2;
+    if ph < 1.6 {
+        0.0
+    } else if ph < 1.9 {
+        (ph - 1.6) / 0.3
+    } else if ph < 2.9 {
+        1.0
+    } else {
+        1.0 - (ph - 2.9) / 0.3
+    }
+}
+fn spike_warn(t: f32, c: IVec2) -> bool {
+    let ph = (t + hash(c.x * 5 + 1, c.y * 3 + 2) * 3.2) % 3.2;
+    ph > 1.0 && ph < 1.6
+}
+
 struct Bolt {
     pos: Vec3,
     dir: Vec3,
@@ -289,6 +452,18 @@ struct Game {
     enemies: Vec<Enemy>,
     bolts: Vec<Bolt>,
     zaps: Vec<Zap>,
+    spores: Vec<Spore>,
+    cols: i32,
+    rows: i32,
+    blocked: Vec<bool>,
+    blocks: Vec<IVec2>,
+    spikes: Vec<IVec2>,
+    tunnels: Vec<(IVec2, IVec2)>,
+    boulders: Vec<Boulder>,
+    level_name: &'static str,
+    freeze: f32,
+    pending_level: bool,
+    start_level: u32,
     weapon: Option<(Weapon, u32)>,
     fire_cd: f32,
     shield: f32,
@@ -339,7 +514,7 @@ impl Game {
     fn new(high: u32) -> Self {
         let motes = (0..90)
             .map(|_| Mote {
-                pos: vec3(rnd(-6.0, COLS as f32 + 6.0), rnd(0.3, 4.0), rnd(-6.0, ROWS as f32 + 6.0)),
+                pos: vec3(rnd(-6.0, 42.0), rnd(0.3, 4.0), rnd(-6.0, 34.0)),
                 vel: vec3(rnd(-0.3, 0.3), rnd(-0.15, 0.25), rnd(-0.3, 0.3)),
                 ph: rnd(0.0, TAU),
                 size: rnd(0.8, 1.8),
@@ -359,6 +534,18 @@ impl Game {
             enemies: vec![],
             bolts: vec![],
             zaps: vec![],
+            spores: vec![],
+            cols: 28,
+            rows: 20,
+            blocked: vec![],
+            blocks: vec![],
+            spikes: vec![],
+            tunnels: vec![],
+            boulders: vec![],
+            level_name: "",
+            freeze: 0.0,
+            pending_level: false,
+            start_level: std::env::var("LONGCAT_LEVEL").ok().and_then(|v| v.parse().ok()).unwrap_or(1),
             weapon: None,
             fire_cd: 0.0,
             shield: 0.0,
@@ -396,9 +583,9 @@ impl Game {
             pop_t: 0.0,
             pop_n: 0,
             over_t: 0.0,
-            last_head: vec2(FCX, FCZ),
+            last_head: vec2(14.0, 10.0),
             music_on: true,
-            cam: Cam { pos: vec3(FCX, 19.0, 28.0), target: vec3(FCX, 0.0, 11.0), up: Vec3::Y, fovy: 58f32.to_radians() },
+            cam: Cam { pos: vec3(14.0, 19.0, 28.0), target: vec3(14.0, 0.0, 11.0), up: Vec3::Y, fovy: 58f32.to_radians() },
             cam_mode: 1,
             cam_yaw: 0.0,
             cam_note: 0.0,
@@ -410,13 +597,8 @@ impl Game {
     }
 
     fn reset(&mut self) {
-        self.snake = vec![ivec2(8, 10), ivec2(7, 10), ivec2(6, 10), ivec2(5, 10)];
-        self.prev = self.snake.clone();
-        self.dir = ivec2(1, 0);
-        self.queue.clear();
-        self.timer = 0.0;
-        self.level = 1;
-        self.step = step_for(1);
+        self.level = self.start_level.max(1);
+        self.step = step_for(self.level);
         self.score = 0;
         self.eaten = 0;
         self.combo = 0;
@@ -448,8 +630,10 @@ impl Game {
         self.popups.clear();
         self.rings.clear();
         self.paws.clear();
-        self.mouse = self.free_cell();
-        self.mouse_age = 0.0;
+        self.spores.clear();
+        self.freeze = 0.0;
+        self.pending_level = false;
+        self.build_level(4);
         self.cam_yaw = 0.0;
         if self.demo {
             self.eaten = 6;
@@ -467,10 +651,25 @@ impl Game {
                 (ivec2(11, 10), Pick::Shield),
             ];
             for (c, k) in items {
-                self.pickups.push(Pickup { cell: c, prev: c, left: 60.0, age: 0.0, kind: k, mv: 0.4 });
+                if self.inb(c) && !self.is_blocked(c) && !self.is_tunnel(c) {
+                    self.pickups.push(Pickup { cell: c, prev: c, left: 60.0, age: 0.0, kind: k, mv: 0.4 });
+                }
             }
-            for c in [ivec2(23, 10), ivec2(21, 14)] {
-                self.enemies.push(Enemy { cell: c, prev: c, mv: 0.5, age: 1.0 });
+            for (c, k) in [(ivec2(23, 10), EKind::Wisp), (ivec2(21, 14), EKind::Bat), (ivec2(24, 6), EKind::Golem), (ivec2(25, 15), EKind::Turret)] {
+                if self.inb(c) && !self.is_blocked(c) && !self.is_tunnel(c) {
+                    let hp = match k {
+                        EKind::Golem => 4,
+                        EKind::Turret => 3,
+                        _ => 1,
+                    };
+                    self.enemies.push(Enemy { cell: c, prev: c, mv: 0.5, age: 1.0, kind: k, hp, stun: 0.0, shoot: 2.0, flash: 0.0 });
+                }
+            }
+            if std::env::var("LONGCAT_DEMO").map_or(false, |v| v == "2") {
+                self.pickups.clear();
+                self.enemies.clear();
+                self.eaten = 4;
+                self.mouse = ivec2(self.cols / 4 + 5, self.rows / 2);
             }
         }
     }
@@ -485,17 +684,110 @@ impl Game {
         self.step * if self.slow > 0.0 { 1.7 } else { 1.0 }
     }
 
-    fn free_cell(&self) -> IVec2 {
-        loop {
-            let c = ivec2(rand::gen_range(0, COLS), rand::gen_range(0, ROWS));
-            if !self.snake.contains(&c)
-                && c != self.mouse
-                && !self.pickups.iter().any(|p| p.cell == c)
-                && !self.enemies.iter().any(|e| e.cell == c)
-            {
-                return c;
+    fn fcx(&self) -> f32 {
+        self.cols as f32 / 2.0
+    }
+    fn fcz(&self) -> f32 {
+        self.rows as f32 / 2.0
+    }
+    fn idx(&self, c: IVec2) -> usize {
+        (c.y * self.cols + c.x) as usize
+    }
+    fn inb(&self, c: IVec2) -> bool {
+        c.x >= 0 && c.y >= 0 && c.x < self.cols && c.y < self.rows
+    }
+    fn is_blocked(&self, c: IVec2) -> bool {
+        self.inb(c) && self.blocked.get(self.idx(c)).copied().unwrap_or(false)
+    }
+    fn is_tunnel(&self, c: IVec2) -> bool {
+        self.tunnels.iter().any(|(a, b)| *a == c || *b == c)
+    }
+    fn tunnel_exit(&self, c: IVec2) -> Option<IVec2> {
+        for (a, b) in &self.tunnels {
+            if *a == c {
+                return Some(*b);
+            }
+            if *b == c {
+                return Some(*a);
             }
         }
+        None
+    }
+
+    fn free_cell(&self) -> IVec2 {
+        loop {
+            let c = ivec2(rand::gen_range(0, self.cols), rand::gen_range(0, self.rows));
+            if self.is_blocked(c)
+                || self.is_tunnel(c)
+                || self.spikes.contains(&c)
+                || self.snake.contains(&c)
+                || c == self.mouse
+                || self.pickups.iter().any(|p| p.cell == c)
+                || self.enemies.iter().any(|e| e.cell == c)
+            {
+                continue;
+            }
+            return c;
+        }
+    }
+
+    fn build_level(&mut self, len: usize) {
+        let lay = make_layout(self.level);
+        self.cols = lay.cols;
+        self.rows = lay.rows;
+        self.level_name = lay.name;
+        self.blocked = vec![false; (lay.cols * lay.rows) as usize];
+        let mut blocks = vec![];
+        for b in lay.blocks {
+            if self.inb(b) {
+                let i = self.idx(b);
+                if !self.blocked[i] {
+                    self.blocked[i] = true;
+                    blocks.push(b);
+                }
+            }
+        }
+        self.blocks = blocks;
+        self.spikes = lay.spikes;
+        self.tunnels = lay.tunnels;
+        let lvl = self.level.min(12) as f32;
+        self.boulders = lay.boulders.iter().map(|(a, b)| Boulder { a: *a, b: *b, t: rnd(0.0, 1.0), dir: 1.0, spd: 2.6 + 0.25 * lvl }).collect();
+        let sx = self.cols / 4 + 2;
+        let sy = self.rows / 2;
+        let n = len.min((sx + 1) as usize).max(4);
+        self.snake = (0..n as i32).map(|i| ivec2(sx - i, sy)).collect();
+        self.prev = self.snake.clone();
+        self.dir = ivec2(1, 0);
+        self.queue.clear();
+        self.timer = 0.0;
+        self.enemies.clear();
+        self.pickups.clear();
+        self.bolts.clear();
+        self.spores.clear();
+        self.zaps.clear();
+        self.paws.clear();
+        self.mouse = ivec2(-1, -1);
+        self.mouse = self.free_cell();
+        self.mouse_age = 0.0;
+        self.last_head = cc(self.snake[0]);
+        self.bulges.clear();
+    }
+
+    fn next_level(&mut self, snd: &Sounds) {
+        self.step = step_for(self.level);
+        let len = self.snake.len();
+        self.build_level(len);
+        self.freeze = 1.6;
+        self.flash = 0.6;
+        self.aurora = 3.5;
+        play(&snd.level, 0.8);
+        let c = vec3(self.fcx(), 0.05, self.fcz());
+        let m2 = self.magic();
+        self.ring(c, 1.5, 17.0, col(m2, 0.9, 0.65, 1.0), 1);
+        self.ring(c, 1.1, 13.0, col(m2, 0.9, 0.75, 1.0), 0);
+        self.burst(c + vec3(0.0, 1.0, 0.0), m2, 60, 9.0, 0.0, 2);
+        self.popups.push(Popup { pos: vec3(self.fcx(), 2.4, self.fcz()), text: format!("LEVEL {}", self.level), age: 0.0, color: WHITE, size: 80.0 });
+        self.popups.push(Popup { pos: vec3(self.fcx(), 1.2, self.fcz()), text: self.level_name.to_string(), age: 0.0, color: col(m2, 0.7, 0.8, 1.0), size: 36.0 });
     }
 
     fn ring(&mut self, pos: Vec3, max: f32, r: f32, color: Color, kind: u8) {
@@ -528,6 +820,7 @@ impl Game {
                     _ => grav,
                 },
                 kind,
+                spin: rnd(0.0, TAU),
             });
         }
     }
@@ -540,7 +833,11 @@ impl Game {
             .map(|(i, &c)| {
                 let a = cc(self.prev.get(i).copied().unwrap_or(c));
                 let b = cc(c);
-                a + (b - a) * tt
+                if (b - a).length() > 1.6 {
+                    b
+                } else {
+                    a + (b - a) * tt
+                }
             })
             .collect()
     }
@@ -625,16 +922,7 @@ impl Game {
                 play(&snd.eat[(mult - 1) as usize], 0.7);
                 if self.eaten % 5 == 0 {
                     self.level += 1;
-                    self.step = step_for(self.level);
-                    self.flash = 0.45;
-                    self.aurora = 3.5;
-                    play(&snd.level, 0.75);
-                    let c = vec3(FCX, 0.05, FCZ);
-                    let m2 = self.magic();
-                    self.ring(c, 1.5, 17.0, col(m2, 0.9, 0.65, 1.0), 1);
-                    self.ring(c, 1.1, 13.0, col(m2, 0.9, 0.75, 1.0), 0);
-                    self.burst(c + vec3(0.0, 1.0, 0.0), m2, 50, 9.0, 0.0, 2);
-                    self.popups.push(Popup { pos: vec3(FCX, 2.0, FCZ), text: format!("LEVEL {}", self.level), age: 0.0, color: WHITE, size: 80.0 });
+                    self.pending_level = true;
                 }
                 if rnd(0.0, 1.0) < 0.3 {
                     self.spawn_pickup(None);
@@ -651,10 +939,6 @@ impl Game {
         }
     }
 
-    fn inb(c: IVec2) -> bool {
-        c.x >= 0 && c.y >= 0 && c.x < COLS && c.y < ROWS
-    }
-
     fn pull(&self, c: IVec2, h: IVec2) -> IVec2 {
         let d = h - c;
         if d.x.abs() + d.y.abs() <= 1 {
@@ -662,7 +946,7 @@ impl Game {
         }
         let st = if d.x.abs() >= d.y.abs() { ivec2(d.x.signum(), 0) } else { ivec2(0, d.y.signum()) };
         let n = c + st;
-        if self.snake.contains(&n) {
+        if self.snake.contains(&n) || self.is_blocked(n) || self.is_tunnel(n) || self.spikes.contains(&n) {
             c
         } else {
             n
@@ -797,6 +1081,24 @@ impl Game {
         }
     }
 
+    fn enemy_interval(&self, kind: EKind) -> f32 {
+        match kind {
+            EKind::Wisp => (0.55 - 0.03 * self.level as f32).max(0.28),
+            EKind::Bat => 0.22,
+            EKind::Golem => (0.85 - 0.02 * self.level as f32).max(0.5),
+            EKind::Turret => 1.0,
+        }
+    }
+
+    fn enemy_world(&self, e: &Enemy) -> Vec2 {
+        if e.kind == EKind::Turret {
+            return cc(e.cell);
+        }
+        let interval = self.enemy_interval(e.kind);
+        let k = 1.0 - (e.mv / interval).clamp(0.0, 1.0);
+        cc(e.prev) + (cc(e.cell) - cc(e.prev)) * k
+    }
+
     fn kill_fx(&mut self, p: Vec3) {
         self.burst(p, 0.78, 14, 4.0, 4.0, 3);
         self.burst(p, 0.9, 12, 5.0, 2.0, 2);
@@ -804,41 +1106,56 @@ impl Game {
         self.ring(vec3(p.x, 0.05, p.z), 0.5, 2.4, col(0.9, 0.9, 0.6, 1.0), 0);
     }
 
-    fn enemy_world(&self, e: &Enemy) -> Vec2 {
-        let interval = self.enemy_interval();
-        let k = 1.0 - (e.mv / interval).clamp(0.0, 1.0);
-        cc(e.prev) + (cc(e.cell) - cc(e.prev)) * k
-    }
-
-    fn enemy_interval(&self) -> f32 {
-        (0.55 - 0.03 * self.level as f32).max(0.28)
-    }
-
     fn kill_enemy(&mut self, i: usize, snd: &Sounds) {
         let e = self.enemies.remove(i);
         let p = w3(cc(e.cell), 0.6);
         self.kill_fx(p);
-        let pts = 20 * self.smul();
+        let base = match e.kind {
+            EKind::Wisp => 20,
+            EKind::Bat => 30,
+            EKind::Golem => 80,
+            EKind::Turret => 60,
+        };
+        let pts = base * self.smul();
         self.score += pts;
         self.score_pop = 1.0;
         self.popups.push(Popup { pos: p + vec3(0.0, 0.8, 0.0), text: format!("+{}", pts), age: 0.0, color: col(0.85, 0.8, 0.75, 1.0), size: 26.0 });
+        if e.kind == EKind::Golem || e.kind == EKind::Turret {
+            self.burst(p, 0.08, 30, 6.0, 6.0, 3);
+            self.shake = self.shake.max(0.3);
+        }
         play(&snd.enemy, 0.7);
-        if rnd(0.0, 1.0) < 0.6 && self.pickups.len() < 6 {
+        let prob = if e.kind == EKind::Golem { 1.0 } else { 0.6 };
+        if rnd(0.0, 1.0) < prob && self.pickups.len() < 6 {
             let c = e.cell;
-            if !self.pickups.iter().any(|q| q.cell == c) && !self.snake.contains(&c) {
+            if !self.pickups.iter().any(|q| q.cell == c) && !self.snake.contains(&c) && !self.is_blocked(c) {
                 self.pickups.push(Pickup { cell: c, prev: c, left: Pick::Gem.life(), age: 0.0, kind: Pick::Gem, mv: 0.4 });
             }
         }
     }
 
-    fn enemy_hit(&mut self, i: usize, snd: &Sounds) {
-        if self.shield > 0.0 {
+    fn damage_enemy(&mut self, i: usize, dmg: i32, snd: &Sounds) {
+        self.enemies[i].hp -= dmg;
+        self.enemies[i].flash = 0.25;
+        if self.enemies[i].hp <= 0 {
             self.kill_enemy(i, snd);
+        } else {
+            let p = w3(self.enemy_world(&self.enemies[i]), 0.8);
+            self.burst(p, 0.12, 10, 3.5, 2.0, 2);
+            self.enemies[i].stun = self.enemies[i].stun.max(0.4);
+            play(&snd.enemy, 0.35);
+        }
+    }
+
+    /// the cat gets hurt: lose 3 tail segments (shield / ghost paws / i-frames protect)
+    fn damage_cat(&mut self, p: Vec3, snd: &Sounds) {
+        if self.ghost > 0.0 || self.invuln > 0.0 {
             return;
         }
-        let e = self.enemies.remove(i);
-        let p = w3(cc(e.cell), 0.6);
-        self.kill_fx(p);
+        if self.shield > 0.0 {
+            self.burst(p, 0.52, 10, 4.0, 2.0, 2);
+            return;
+        }
         let new_len = self.snake.len().saturating_sub(3).max(4);
         for k in new_len..self.snake.len() {
             let sp = w3(cc(self.snake[k]), 0.5);
@@ -855,6 +1172,34 @@ impl Game {
         self.popups.push(Popup { pos: p + vec3(0.0, 1.0, 0.0), text: "OUCH! -3".to_string(), age: 0.0, color: col(0.0, 0.9, 0.65, 1.0), size: 34.0 });
     }
 
+    fn enemy_hit(&mut self, i: usize, snd: &Sounds) {
+        let kind = self.enemies[i].kind;
+        let p = w3(cc(self.enemies[i].cell), 0.6);
+        match kind {
+            EKind::Wisp | EKind::Bat => {
+                if self.shield > 0.0 {
+                    self.kill_enemy(i, snd);
+                } else {
+                    self.damage_cat(p, snd);
+                    self.enemies.remove(i);
+                    self.kill_fx(p);
+                }
+            }
+            _ => {
+                if self.shield > 0.0 {
+                    let n = self.enemies.len();
+                    self.damage_enemy(i, 1, snd);
+                    if self.enemies.len() == n {
+                        self.enemies[i].stun = 1.0;
+                    }
+                } else {
+                    self.damage_cat(p, snd);
+                    self.enemies[i].stun = 0.8;
+                }
+            }
+        }
+    }
+
     fn check_enemy_hits(&mut self, snd: &Sounds) {
         if self.ghost > 0.0 || (self.invuln > 0.0 && self.shield <= 0.0) {
             return;
@@ -866,7 +1211,9 @@ impl Game {
             }
         }
         for i in hit.into_iter().rev() {
-            self.enemy_hit(i, snd);
+            if i < self.enemies.len() {
+                self.enemy_hit(i, snd);
+            }
         }
     }
 
@@ -888,7 +1235,7 @@ impl Game {
             Weapon::Meow => {
                 for i in (0..self.enemies.len()).rev() {
                     if (cc(self.enemies[i].cell) - head).length() <= 5.8 {
-                        self.kill_enemy(i, snd);
+                        self.damage_enemy(i, 2, snd);
                     }
                 }
                 let fl = vec3(head.x, 0.05, head.y);
@@ -933,7 +1280,7 @@ impl Game {
                 let mut order: Vec<usize> = targets.iter().map(|t| t.0).collect();
                 order.sort_unstable_by(|a, b| b.cmp(a));
                 for i in order {
-                    self.kill_enemy(i, snd);
+                    self.damage_enemy(i, 2, snd);
                 }
                 self.shake = self.shake.max(0.3);
                 self.flash = 0.15;
@@ -954,36 +1301,51 @@ impl Game {
         self.double = (self.double - dt).max(0.0);
         self.invuln = (self.invuln - dt).max(0.0);
         self.hurt_flash = (self.hurt_flash - dt * 2.0).max(0.0);
+        let (cols, rows) = (self.cols, self.rows);
+        let head = self.snake[0];
 
         // pickups
-        let head = self.snake[0];
         let occupied: Vec<IVec2> = self.pickups.iter().map(|p| p.cell).collect();
         let mut expired = vec![];
-        for (i, p) in self.pickups.iter_mut().enumerate() {
-            p.age += dt;
-            p.left -= dt;
-            if p.left <= 0.0 {
-                expired.push(i);
-            }
-            if p.kind == Pick::Golden {
-                p.mv -= edt;
-                if p.mv <= 0.0 {
-                    p.mv += 0.38;
-                    p.prev = p.cell;
-                    let mut best = p.cell;
-                    let mut bd = (p.cell - head).as_vec2().length();
-                    for d in [ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1)] {
-                        let n = p.cell + d;
-                        if !Game::inb(n) || self.snake.contains(&n) || occupied.contains(&n) {
-                            continue;
+        {
+            let blocked = &self.blocked;
+            let snake = &self.snake;
+            let tunnels = &self.tunnels;
+            let spikes = &self.spikes;
+            for (i, p) in self.pickups.iter_mut().enumerate() {
+                p.age += dt;
+                p.left -= dt;
+                if p.left <= 0.0 {
+                    expired.push(i);
+                }
+                if p.kind == Pick::Golden {
+                    p.mv -= edt;
+                    if p.mv <= 0.0 {
+                        p.mv += 0.38;
+                        p.prev = p.cell;
+                        let mut best = p.cell;
+                        let mut bd = (p.cell - head).as_vec2().length();
+                        for d in [ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1)] {
+                            let n = p.cell + d;
+                            if n.x < 0 || n.y < 0 || n.x >= cols || n.y >= rows {
+                                continue;
+                            }
+                            if blocked[(n.y * cols + n.x) as usize]
+                                || snake.contains(&n)
+                                || occupied.contains(&n)
+                                || spikes.contains(&n)
+                                || tunnels.iter().any(|(a, b)| *a == n || *b == n)
+                            {
+                                continue;
+                            }
+                            let dd = (n - head).as_vec2().length() + rnd(0.0, 0.8);
+                            if dd > bd {
+                                bd = dd;
+                                best = n;
+                            }
                         }
-                        let dd = (n - head).as_vec2().length() + rnd(0.0, 0.8);
-                        if dd > bd {
-                            bd = dd;
-                            best = n;
-                        }
+                        p.cell = best;
                     }
-                    p.cell = best;
                 }
             }
         }
@@ -994,68 +1356,207 @@ impl Game {
             self.burst(pos, p.kind.hue(), 5, 1.5, 0.0, 4);
         }
 
-        // pickup spawning
         self.pick_t -= dt;
         if self.pick_t <= 0.0 {
             self.pick_t = rnd(9.0, 15.0);
             self.spawn_pickup(None);
         }
 
-        // enemies
+        // enemy spawning
         self.spawn_t -= dt;
-        let target = ((self.eaten + 1) / 3).min(6) as usize;
+        let target = (((self.eaten + 1) / 3).min(6) as usize + self.level as usize / 3).min(9);
         if self.enemies.len() < target && self.spawn_t <= 0.0 {
             self.spawn_t = rnd(3.0, 5.0);
-            for _ in 0..30 {
-                let c = ivec2(rand::gen_range(0, COLS), rand::gen_range(0, ROWS));
-                if (c - head).as_vec2().length() > 8.0 && !self.snake.contains(&c) && c != self.mouse {
-                    self.enemies.push(Enemy { cell: c, prev: c, mv: self.enemy_interval(), age: 0.0 });
+            let turrets = self.enemies.iter().filter(|e| e.kind == EKind::Turret).count();
+            let mut table = vec![(EKind::Wisp, 10)];
+            if self.level >= 2 {
+                table.push((EKind::Bat, 6));
+            }
+            if self.level >= 3 {
+                table.push((EKind::Golem, 3));
+            }
+            if self.level >= 4 && turrets < 2 + self.level as usize / 5 {
+                table.push((EKind::Turret, 3));
+            }
+            let total: i32 = table.iter().map(|t| t.1).sum();
+            let mut r = rand::gen_range(0, total);
+            let mut kind = EKind::Wisp;
+            for (k, w) in &table {
+                if r < *w {
+                    kind = *k;
+                    break;
+                }
+                r -= *w;
+            }
+            for _ in 0..40 {
+                let c = ivec2(rand::gen_range(0, cols), rand::gen_range(0, rows));
+                if (c - head).as_vec2().length() > 8.0
+                    && !self.snake.contains(&c)
+                    && c != self.mouse
+                    && !self.is_blocked(c)
+                    && !self.is_tunnel(c)
+                    && !self.spikes.contains(&c)
+                    && !self.enemies.iter().any(|e| e.cell == c)
+                {
+                    let hp = match kind {
+                        EKind::Golem => 4,
+                        EKind::Turret => 3,
+                        _ => 1,
+                    };
+                    let iv = self.enemy_interval(kind);
+                    self.enemies.push(Enemy { cell: c, prev: c, mv: iv, age: 0.0, kind, hp, stun: 0.0, shoot: rnd(1.5, 3.0), flash: 0.0 });
                     let p = w3(cc(c), 0.05);
                     self.ring(p, 0.9, 2.6, col(0.78, 0.9, 0.55, 1.0), 1);
                     break;
                 }
             }
         }
-        let interval = self.enemy_interval();
-        for e in &mut self.enemies {
-            e.age += edt;
-            e.mv -= edt;
-            if e.mv <= 0.0 {
-                e.mv += interval;
-                e.prev = e.cell;
-                let d = head - e.cell;
-                let step = if rnd(0.0, 1.0) < 0.6 {
-                    if d.x.abs() > d.y.abs() {
-                        ivec2(d.x.signum(), 0)
-                    } else {
-                        ivec2(0, d.y.signum())
+
+        // enemy behaviour
+        let ivs = [self.enemy_interval(EKind::Wisp), self.enemy_interval(EKind::Bat), self.enemy_interval(EKind::Golem)];
+        let mut new_spores: Vec<(Vec3, Vec3)> = vec![];
+        {
+            let blocked = &self.blocked;
+            for e in &mut self.enemies {
+                e.age += edt;
+                e.flash = (e.flash - dt).max(0.0);
+                if e.stun > 0.0 {
+                    e.stun -= edt;
+                    continue;
+                }
+                match e.kind {
+                    EKind::Turret => {
+                        e.shoot -= edt;
+                        let dist = (cc(e.cell) - cc(head)).length();
+                        if e.shoot <= 0.0 && e.age > 1.0 && dist < 16.0 {
+                            e.shoot = rnd(2.2, 3.2);
+                            let from = w3(cc(e.cell), 0.95);
+                            let to = w3(cc(head), 0.6);
+                            let d = (to - from).normalize_or_zero();
+                            new_spores.push((from + d * 0.5, d));
+                        }
                     }
-                } else {
-                    [ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1)][rand::gen_range(0, 4) as usize]
-                };
-                let n = e.cell + step;
-                if Game::inb(n) {
-                    e.cell = n;
+                    k => {
+                        let iv = match k {
+                            EKind::Wisp => ivs[0],
+                            EKind::Bat => ivs[1],
+                            _ => ivs[2],
+                        };
+                        e.mv -= edt;
+                        if e.mv <= 0.0 {
+                            e.mv += iv;
+                            e.prev = e.cell;
+                            let d = head - e.cell;
+                            let toward_p = match k {
+                                EKind::Wisp => 0.6,
+                                EKind::Bat => 0.35,
+                                _ => 1.0,
+                            };
+                            let mut step = if rnd(0.0, 1.0) < toward_p {
+                                if d.x.abs() > d.y.abs() {
+                                    ivec2(d.x.signum(), 0)
+                                } else {
+                                    ivec2(0, d.y.signum())
+                                }
+                            } else {
+                                [ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1)][rand::gen_range(0, 4) as usize]
+                            };
+                            let ok = |n: IVec2| {
+                                n.x >= 0 && n.y >= 0 && n.x < cols && n.y < rows && (k != EKind::Golem || !blocked[(n.y * cols + n.x) as usize])
+                            };
+                            let mut n = e.cell + step;
+                            if !ok(n) && k == EKind::Golem {
+                                step = if step.x != 0 { ivec2(0, d.y.signum()) } else { ivec2(d.x.signum(), 0) };
+                                n = e.cell + step;
+                            }
+                            if ok(n) && n != e.cell {
+                                e.cell = n;
+                            }
+                        }
+                    }
                 }
             }
         }
+        for (p, d) in new_spores {
+            self.spores.push(Spore { pos: p, dir: d, life: 4.0 });
+            self.burst(p, 0.3, 6, 2.0, 0.0, 2);
+            play(&snd.spit, 0.5);
+        }
         self.check_enemy_hits(snd);
 
-        // projectiles
-        let mut kills: Vec<usize> = vec![];
-        let n_enemies = self.enemies.len();
-        let epos: Vec<Vec2> = self.enemies.iter().map(|e| self.enemy_world(e)).collect();
-        for b in &mut self.bolts {
-            b.pos += b.dir * 16.0 * dt;
-            b.life -= dt;
-            if b.pos.x < 0.0 || b.pos.x > COLS as f32 || b.pos.z < 0.0 || b.pos.z > ROWS as f32 {
-                b.life = 0.0;
+        // rolling boulders
+        for b in &mut self.boulders {
+            let len = (b.b - b.a).as_vec2().length().max(1.0);
+            b.t += b.dir * b.spd / len * edt;
+            if b.t > 1.0 {
+                b.t = 1.0;
+                b.dir = -1.0;
+            } else if b.t < 0.0 {
+                b.t = 0.0;
+                b.dir = 1.0;
             }
-            for i in 0..n_enemies {
-                if !kills.contains(&i) && (epos[i] - vec2(b.pos.x, b.pos.z)).length() < 0.8 {
-                    kills.push(i);
+        }
+        let mut hit_at: Option<Vec3> = None;
+        for b in &self.boulders {
+            let p = boulder_pos(b);
+            let c = ivec2(p.x.floor() as i32, p.y.floor() as i32);
+            if self.snake.contains(&c) {
+                hit_at = Some(w3(p, 0.5));
+                break;
+            }
+        }
+        if let Some(p) = hit_at {
+            self.damage_cat(p, snd);
+        }
+
+        // spores
+        let mut spore_hit: Option<Vec3> = None;
+        let mut spore_dead: Vec<Vec3> = vec![];
+        {
+            let blocked = &self.blocked;
+            let snake = &self.snake;
+            for s in &mut self.spores {
+                s.pos += s.dir * 5.5 * dt;
+                s.life -= dt;
+                let c = ivec2(s.pos.x.floor() as i32, s.pos.z.floor() as i32);
+                let out = c.x < 0 || c.y < 0 || c.x >= cols || c.y >= rows;
+                if out || blocked[(c.y * cols + c.x) as usize] {
+                    s.life = 0.0;
+                    spore_dead.push(s.pos);
+                } else if snake.contains(&c) {
+                    s.life = 0.0;
+                    spore_hit = Some(s.pos);
+                }
+            }
+        }
+        self.spores.retain(|s| s.life > 0.0);
+        for p in spore_dead {
+            self.burst(p, 0.3, 8, 2.5, 2.0, 2);
+        }
+        if let Some(p) = spore_hit {
+            self.burst(p, 0.3, 14, 3.5, 2.0, 2);
+            self.damage_cat(p, snd);
+        }
+
+        // projectiles
+        let epos: Vec<Vec2> = self.enemies.iter().map(|e| self.enemy_world(e)).collect();
+        let mut hits: Vec<usize> = vec![];
+        {
+            let blocked = &self.blocked;
+            for b in &mut self.bolts {
+                b.pos += b.dir * 16.0 * dt;
+                b.life -= dt;
+                let c = ivec2(b.pos.x.floor() as i32, b.pos.z.floor() as i32);
+                if c.x < 0 || c.y < 0 || c.x >= cols || c.y >= rows || blocked[(c.y * cols + c.x) as usize] {
                     b.life = 0.0;
-                    break;
+                    continue;
+                }
+                for i in 0..epos.len() {
+                    if !hits.contains(&i) && (epos[i] - vec2(b.pos.x, b.pos.z)).length() < 0.8 {
+                        hits.push(i);
+                        b.life = 0.0;
+                        break;
+                    }
                 }
             }
         }
@@ -1068,14 +1569,30 @@ impl Game {
             self.burst(p, 0.78, 8, 3.0, 2.0, 2);
         }
         self.bolts.retain(|b| b.life > 0.0);
-        kills.sort_unstable_by(|a, b| b.cmp(a));
-        for i in kills {
-            self.kill_enemy(i, snd);
+        hits.sort_unstable_by(|a, b| b.cmp(a));
+        for i in hits {
+            if i < self.enemies.len() {
+                self.damage_enemy(i, 1, snd);
+            }
         }
         for z in &mut self.zaps {
             z.age += dt;
         }
         self.zaps.retain(|z| z.age < 0.35);
+
+        // portal sparks
+        let mut sparks: Vec<(Vec3, f32)> = vec![];
+        for (i, (a, b)) in self.tunnels.iter().enumerate() {
+            let hue = [0.5, 0.1, 0.85, 0.3][i % 4];
+            for e in [a, b] {
+                if rnd(0.0, 1.0) < 0.3 {
+                    sparks.push((w3(cc(*e), 0.1), hue));
+                }
+            }
+        }
+        for (p, h) in sparks {
+            self.burst(p, h, 1, 0.8, 0.0, 4);
+        }
     }
 
     fn step_once(&mut self, snd: &Sounds) {
@@ -1096,15 +1613,22 @@ impl Game {
         }
         let old = self.snake.clone();
         let mut head = self.snake[0] + self.dir;
-        if self.ghost > 0.0 && !Game::inb(head) {
+        if self.ghost > 0.0 && !self.inb(head) {
             let l = ivec2(self.dir.y, -self.dir.x);
             let r = ivec2(-self.dir.y, self.dir.x);
             for d in [l, r] {
-                if Game::inb(self.snake[0] + d) {
+                if self.inb(self.snake[0] + d) {
                     self.dir = d;
                     head = self.snake[0] + d;
                     break;
                 }
+            }
+        }
+        let mut tele: Option<(IVec2, IVec2)> = None;
+        if self.inb(head) {
+            if let Some(ex) = self.tunnel_exit(head) {
+                tele = Some((head, ex));
+                head = ex;
             }
         }
         let ate = head == self.mouse;
@@ -1112,7 +1636,11 @@ impl Game {
         let pkind = pidx.map(|i| self.pickups[i].kind);
         let grows = ate || pkind.map_or(false, |k| k.grows()) || self.grow > 0;
         let check_len = if grows { self.snake.len() } else { self.snake.len() - 1 };
-        if !Game::inb(head) || (self.ghost <= 0.0 && self.snake[..check_len].contains(&head)) {
+        let hit_wall = !self.inb(head);
+        let hit_block = self.ghost <= 0.0 && self.is_blocked(head);
+        let hit_spike = self.ghost <= 0.0 && self.shield <= 0.0 && self.spikes.contains(&head) && spike_ext(self.t, head) > 0.6;
+        let hit_self = self.ghost <= 0.0 && self.snake[..check_len].contains(&head);
+        if hit_wall || hit_block || hit_spike || hit_self {
             self.die(snd);
             return;
         }
@@ -1136,6 +1664,17 @@ impl Game {
         }
         prev.truncate(self.snake.len());
         self.prev = prev;
+        if let Some((a, b)) = tele {
+            let hue = self.tunnels.iter().position(|(x, y)| *x == a || *y == a || *x == b || *y == b).map_or(0.5, |i| [0.5, 0.1, 0.85, 0.3][i % 4]);
+            for e in [a, b] {
+                let p = w3(cc(e), 0.6);
+                self.burst(p, hue, 20, 4.0, 1.0, 2);
+                self.burst(p, hue, 10, 2.0, 0.0, 4);
+                self.ring(vec3(p.x, 0.05, p.z), 0.6, 2.4, col(hue, 0.9, 0.7, 1.0), 1);
+            }
+            self.shake = self.shake.max(0.2);
+            play(&snd.portal, 0.8);
+        }
         let hp = w3(cc(head), 0.5);
         if ate {
             self.on_eat(hp, Eat::Mouse, snd);
@@ -1145,23 +1684,29 @@ impl Game {
             self.collect(pk.kind, hp, snd);
         }
         self.check_enemy_hits(snd);
+        if self.pending_level {
+            self.pending_level = false;
+            self.next_level(snd);
+        }
     }
 
     fn update_camera(&mut self, dt: f32) {
         let head = w3(self.last_head, 0.3);
+        let (cx, cz) = (self.fcx(), self.fcz());
+        let f = (self.cols as f32 / 28.0).max(self.rows as f32 / 20.0);
         let (pos, target, up, fov) = if self.state == State::Menu {
             let a = self.t * 0.12;
-            (vec3(FCX + a.cos() * 24.0, 12.0, FCZ + a.sin() * 18.0), vec3(FCX, 0.0, FCZ), Vec3::Y, 55f32.to_radians())
+            (vec3(cx + a.cos() * 24.0 * f, 12.0 * f, cz + a.sin() * 18.0 * f), vec3(cx, 0.0, cz), Vec3::Y, 55f32.to_radians())
         } else {
             match self.cam_mode {
                 0 => {
                     let target_yaw = (self.dir.y as f32).atan2(self.dir.x as f32);
                     self.cam_yaw += angdiff(self.cam_yaw, target_yaw) * (1.0 - (-dt * 3.0).exp());
-                    let f = vec3(self.cam_yaw.cos(), 0.0, self.cam_yaw.sin());
-                    (head - f * 5.2 + vec3(0.0, 4.2, 0.0), head + f * 3.5, Vec3::Y, 64f32.to_radians())
+                    let fw = vec3(self.cam_yaw.cos(), 0.0, self.cam_yaw.sin());
+                    (head - fw * 5.2 + vec3(0.0, 4.2, 0.0), head + fw * 3.5, Vec3::Y, 64f32.to_radians())
                 }
-                1 => (vec3(FCX, 19.0, 28.0), vec3(FCX, 0.0, 11.0), Vec3::Y, 58f32.to_radians()),
-                _ => (vec3(FCX, 27.0, FCZ + 0.01), vec3(FCX, 0.0, FCZ), vec3(0.0, 0.0, -1.0), 52f32.to_radians()),
+                1 => (vec3(cx, 19.0 * f, cz + 18.0 * f), vec3(cx, 0.0, cz + 1.0), Vec3::Y, 58f32.to_radians()),
+                _ => (vec3(cx, 27.0 * f, cz + 0.01), vec3(cx, 0.0, cz), vec3(0.0, 0.0, -1.0), 52f32.to_radians()),
             }
         };
         let k = 1.0 - (-dt * if self.cam_mode == 0 && self.state != State::Menu { 8.0 } else { 3.5 }).exp();
@@ -1206,21 +1751,22 @@ impl Game {
             p.age += dt;
         }
         self.paws.retain(|p| p.age < 7.0);
+        let (mx, mz) = (self.cols as f32 + 6.0, self.rows as f32 + 6.0);
         for m in &mut self.motes {
             m.pos += m.vel * dt;
             m.pos.x += (self.t * 0.6 + m.ph).sin() * 0.4 * dt;
             m.pos.y += (self.t * 0.8 + m.ph * 2.0).cos() * 0.25 * dt;
             m.pos.y = m.pos.y.clamp(0.25, 4.5);
             if m.pos.x < -6.0 {
-                m.pos.x = COLS as f32 + 6.0;
+                m.pos.x = mx;
             }
-            if m.pos.x > COLS as f32 + 6.0 {
+            if m.pos.x > mx {
                 m.pos.x = -6.0;
             }
             if m.pos.z < -6.0 {
-                m.pos.z = ROWS as f32 + 6.0;
+                m.pos.z = mz;
             }
-            if m.pos.z > ROWS as f32 + 6.0 {
+            if m.pos.z > mz {
                 m.pos.z = -6.0;
             }
         }
@@ -1293,14 +1839,18 @@ impl Game {
                 }
                 self.zoomies = (self.zoomies - dt).max(0.0);
                 self.slow = (self.slow - dt).max(0.0);
-                if is_key_pressed(KeyCode::Space) {
-                    self.fire(snd);
-                }
-                self.update_world(dt, snd);
-                self.timer += dt;
-                while self.timer >= self.cur_step() && self.state == State::Playing {
-                    self.timer -= self.cur_step();
-                    self.step_once(snd);
+                if self.freeze > 0.0 {
+                    self.freeze -= dt;
+                } else {
+                    if is_key_pressed(KeyCode::Space) {
+                        self.fire(snd);
+                    }
+                    self.update_world(dt, snd);
+                    self.timer += dt;
+                    while self.timer >= self.cur_step() && self.state == State::Playing {
+                        self.timer -= self.cur_step();
+                        self.step_once(snd);
+                    }
                 }
                 let len = self.snake.len() as f32;
                 let cs = self.cur_step();
@@ -1362,7 +1912,7 @@ impl Game {
             }
         }
         if self.state == State::Menu {
-            self.last_head = vec2(FCX, FCZ);
+            self.last_head = vec2(self.fcx(), self.fcz());
         }
         self.update_camera(dt);
     }
@@ -1372,7 +1922,7 @@ impl Game {
         (0..34)
             .map(|i| {
                 let tt = self.t * 0.8 - i as f32 * 0.15;
-                vec2(FCX + (tt * 0.7).cos() * 10.5, FCZ + (tt * 1.1).sin() * 7.0)
+                vec2(self.fcx() + (tt * 0.7).cos() * 10.5, self.fcz() + (tt * 1.1).sin() * 7.0)
             })
             .collect()
     }
@@ -1396,10 +1946,10 @@ impl Game {
 
         // ---- pass A: lit world ----
         g.use_lit(&light);
-        g.plain_quad(vec3(FCX, -0.03, FCZ), 120.0, col(theme, 0.4, 0.035, 1.0));
-        g.floor_quad(COLS as f32, ROWS as f32, col(theme, 0.38, 0.62, 1.0));
+        g.plain_quad(vec3(self.fcx(), -0.03, self.fcz()), 120.0, col(theme, 0.4, 0.035, 1.0));
+        g.floor_quad(self.cols as f32, self.rows as f32, col(theme, 0.38, 0.62, 1.0));
         let wall = col(theme, 0.3, 0.22, 1.0);
-        let (cw, rw) = (COLS as f32, ROWS as f32);
+        let (cw, rw) = (self.cols as f32, self.rows as f32);
         g.cuboid(vec3(cw / 2.0, 0.45, -0.5), vec3(cw + 2.0, 0.9, 1.0), wall);
         g.cuboid(vec3(cw / 2.0, 0.45, rw + 0.5), vec3(cw + 2.0, 0.9, 1.0), wall);
         g.cuboid(vec3(-0.5, 0.45, rw / 2.0), vec3(1.0, 0.9, rw), wall);
@@ -1409,6 +1959,40 @@ impl Game {
             g.cylinder(vec3(p.x, 0.0, p.y), 0.55, 2.3, wall);
             g.cylinder(vec3(p.x, 2.3, p.y), 0.7, 0.25, col(theme, 0.3, 0.3, 1.0));
             g.crystal(vec3(p.x, 3.4 + (t * 1.5 + p.x).sin() * 0.15, p.y), 0.32, t * 0.8, col(mg, 0.8, 0.6, 1.0));
+        }
+        for b in &self.blocks {
+            let hh = 1.0 + 1.0 * hash(b.x * 3, b.y * 7);
+            let c = cc(*b);
+            g.cuboid(vec3(c.x, hh * 0.5, c.y), vec3(0.94, hh, 0.94), col(theme + 0.02 * hash(b.x, b.y), 0.28, 0.17 + 0.08 * hash(b.x * 2, b.y), 1.0));
+            g.cuboid(vec3(c.x, hh + 0.05, c.y), vec3(1.0, 0.1, 1.0), col(theme, 0.3, 0.3, 1.0));
+            if hash(b.x * 5, b.y * 11) > 0.5 {
+                g.crystal(vec3(c.x, hh + 0.38 + 0.05 * (t * 2.0 + c.x).sin(), c.y), 0.16, t + c.x, col(mg, 0.8, 0.6, 1.0));
+            }
+        }
+        for sp in &self.spikes {
+            let e = spike_ext(t, *sp);
+            let c = cc(*sp);
+            g.cuboid(vec3(c.x, 0.03, c.y), vec3(0.92, 0.06, 0.92), col(0.0, 0.1, 0.12, 1.0));
+            let hh = 0.8 * e + 0.05;
+            for (dx, dz) in [(-0.25f32, -0.25f32), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25), (0.0, 0.0)] {
+                let base = vec3(c.x + dx, 0.06, c.y + dz);
+                let r = 0.12;
+                let (a, b2, c2, d) = (base + vec3(-r, 0.0, -r), base + vec3(r, 0.0, -r), base + vec3(r, 0.0, r), base + vec3(-r, 0.0, r));
+                let tip = base + vec3(0.0, hh, 0.0);
+                g.tris(&[[a, b2, tip], [b2, c2, tip], [c2, d, tip], [d, a, tip]], col(0.0, 0.1, 0.72, 1.0));
+            }
+        }
+        for (i, (a, b)) in self.tunnels.iter().enumerate() {
+            let hue = [0.5, 0.1, 0.85, 0.3][i % 4];
+            for end in [a, b] {
+                let c = cc(*end);
+                for k in 0..10 {
+                    let ang = k as f32 * TAU / 10.0;
+                    g.cuboid(vec3(c.x + ang.cos() * 0.56, 0.14, c.y + ang.sin() * 0.56), vec3(0.2, 0.28, 0.2), col(theme, 0.3, 0.3, 1.0));
+                }
+                g.crystal(vec3(c.x - 0.45, 0.8, c.y), 0.12, t * 1.5, col(hue, 0.9, 0.6, 1.0));
+                g.crystal(vec3(c.x + 0.45, 0.8, c.y), 0.12, -t * 1.5, col(hue, 0.9, 0.6, 1.0));
+            }
         }
 
         // ---- pass B: soft shadows ----
@@ -1427,6 +2011,9 @@ impl Game {
             for e in &self.enemies {
                 g.decal(&g.glow, w3(self.enemy_world(e), 0.02), 0.6, 0.0, shadow);
             }
+            for b in &self.boulders {
+                g.decal(&g.glow, w3(boulder_pos(b), 0.02), 0.8, 0.0, shadow);
+            }
         }
 
         // ---- pass C: lit objects ----
@@ -1442,10 +2029,16 @@ impl Game {
             for e in &self.enemies {
                 let ep = self.enemy_world(e);
                 let sp = ease_out_back((e.age / 0.8).min(1.0));
-                draw_enemy(g, ep, t, sp, head2);
+                draw_enemy(g, e, ep, t, sp, head2);
+            }
+            for b in &self.boulders {
+                draw_boulder(g, b);
+            }
+            for s in &self.spores {
+                g.ball(s.pos, 0.17, col(0.3, 0.85, 0.55, 1.0));
             }
         }
-        let look = if self.state == State::Menu { vec2(FCX, FCZ) } else { cc(self.mouse) };
+        let look = if self.state == State::Menu { vec2(self.fcx(), self.fcz()) } else { cc(self.mouse) };
         let mood = if self.state == State::Dead {
             2
         } else if self.ghost > 0.0 {
@@ -1482,11 +2075,11 @@ impl Game {
         // ---- pass E: additive magic ----
         g.use_add();
         // sky: moon, stars, aurora
-        g.sprite(&g.glow, &cam, vec3(FCX - 6.0, 16.0, -40.0), 26.0, 26.0, col(0.6, 0.5, 0.85, 0.30));
+        g.sprite(&g.glow, &cam, vec3(self.fcx() - 6.0, 16.0, -40.0), 26.0, 26.0, col(0.6, 0.5, 0.85, 0.30));
         for i in 0..110 {
             let a = hash(i, 11) * TAU;
             let e = 0.15 + hash(i, 12) * 1.2;
-            let p = vec3(FCX + a.cos() * e.cos() * 80.0, 8.0 + e.sin() * 60.0, FCZ + a.sin() * e.cos() * 80.0 - 20.0);
+            let p = vec3(self.fcx() + a.cos() * e.cos() * 80.0, 8.0 + e.sin() * 60.0, self.fcz() + a.sin() * e.cos() * 80.0 - 20.0);
             let tw = ((t * 2.0 + hash(i, 13) * 20.0).sin() * 0.5 + 0.5).powi(2);
             g.sprite(&g.star, &cam, p, 1.3, 1.3, Color::new(1.0, 1.0, 1.0, 0.25 + 0.7 * tw));
         }
@@ -1498,8 +2091,8 @@ impl Game {
             g.beam(&g.glow, &cam, vec3(x, 1.0 + (x * 0.15 + t * 0.5).sin(), -13.0 + (x * 0.3 + t * 0.4).sin() * 1.5), 3.2, h, col(hue, 0.9, 0.55, 0.10 * ak));
         }
         // floor magic
-        let center = vec3(FCX, 0.03, FCZ);
-        let near = 1.0 - ((head2 - vec2(FCX, FCZ)).length() / 12.0).min(1.0);
+        let center = vec3(self.fcx(), 0.03, self.fcz());
+        let near = 1.0 - ((head2 - vec2(self.fcx(), self.fcz())).length() / 12.0).min(1.0);
         let a = 0.14 + 0.18 * near + 0.45 * self.border_pulse;
         g.decal(&g.rune, center, 9.2, t * 0.12, col(mg, 0.8, 0.62, a));
         g.decal(&g.rune, center + vec3(0.0, 0.002, 0.0), 5.2, -t * 0.2, col(mg, 0.8, 0.68, a * 0.9));
@@ -1507,11 +2100,11 @@ impl Game {
         g.decal(&g.glow, head3 + vec3(0.0, 0.02, 0.0), 3.6, 0.0, col(mg, 0.7, 0.6, 0.22));
         for k in 0..7 {
             let kf = k as f32;
-            let p = vec3(COLS as f32 * (0.5 + 0.5 * (t * 0.05 + kf * 1.7).sin()), 0.5, ROWS as f32 * (0.5 + 0.5 * (t * 0.04 + kf * 2.3).cos()));
+            let p = vec3(self.cols as f32 * (0.5 + 0.5 * (t * 0.05 + kf * 1.7).sin()), 0.5, self.rows as f32 * (0.5 + 0.5 * (t * 0.04 + kf * 2.3).cos()));
             g.decal(&g.glow, p, 4.5 + kf * 0.8, 0.0, col(mg + kf * 0.02, 0.7, 0.5, 0.05));
         }
-        for cy in 0..ROWS {
-            for cx in 0..COLS {
+        for cy in 0..self.rows {
+            for cx in 0..self.cols {
                 let h = hash(cx * 7 + 3, cy * 13 + 1);
                 if h > 0.91 {
                     let p = cc(ivec2(cx, cy));
@@ -1522,17 +2115,17 @@ impl Game {
             }
         }
         // glowing wall studs
-        let nstud = 2 * (COLS + ROWS);
+        let nstud = 2 * (self.cols + self.rows);
         for k in 0..nstud {
             let f = k as f32;
-            let (x, z) = if k < COLS {
+            let (x, z) = if k < self.cols {
                 (f + 0.5, 0.0)
-            } else if k < COLS + ROWS {
-                (cw, (f - COLS as f32) + 0.5)
-            } else if k < 2 * COLS + ROWS {
-                (cw - (f - (COLS + ROWS) as f32) - 0.5, rw)
+            } else if k < self.cols + self.rows {
+                (cw, (f - self.cols as f32) + 0.5)
+            } else if k < 2 * self.cols + self.rows {
+                (cw - (f - (self.cols + self.rows) as f32) - 0.5, rw)
             } else {
-                (0.0, rw - (f - (2 * COLS + ROWS) as f32) - 0.5)
+                (0.0, rw - (f - (2 * self.cols + self.rows) as f32) - 0.5)
             };
             let w = (t * 1.2 + f * 0.4).sin() * 0.5 + 0.5;
             g.sprite(&g.star, &cam, vec3(x, 0.95, z), 0.45, 0.45, col(mg, 0.8, 0.7, (0.25 + 0.5 * w) * (0.6 + self.border_pulse)));
@@ -1595,18 +2188,53 @@ impl Game {
         for e in &self.enemies {
             let ep = self.enemy_world(e);
             let sp = ease_out_back((e.age / 0.8).min(1.0));
-            let ey = 0.65 + 0.12 * (t * 2.0 + ep.x).sin();
-            let toward = (head2 - ep).try_normalize().unwrap_or(vec2(1.0, 0.0));
-            let fw = vec3(toward.x, 0.0, toward.y);
-            let rt = fw.cross(Vec3::Y).normalize_or_zero();
-            g.sprite(&g.glow, &cam, w3(ep, ey), 1.8 * sp, 1.8 * sp, col(0.0, 0.8, 0.4, 0.28));
-            for sd in [-1.0f32, 1.0] {
-                let epos = w3(ep, ey + 0.05) + fw * 0.26 * sp + rt * sd * 0.12 * sp;
-                g.sprite(&g.glow, &cam, epos, 0.34 * sp, 0.34 * sp, col(0.0, 1.0, 0.55, 0.95));
-                g.sprite(&g.star, &cam, epos, 0.16 * sp, 0.16 * sp, Color::new(1.0, 0.9, 0.9, 0.9));
+            enemy_glow(g, &cam, e, ep, t, sp, head2);
+        }
+        for s in &self.spores {
+            g.sprite(&g.glow, &cam, s.pos, 0.9, 0.9, col(0.3, 0.9, 0.55, 0.6));
+            g.sprite(&g.star, &cam, s.pos, 0.35, 0.35, Color::new(0.9, 1.0, 0.9, 0.9));
+        }
+        for b in &self.boulders {
+            g.decal(&g.glow, w3(boulder_pos(b), 0.03), 1.0, 0.0, col(0.05, 0.6, 0.5, 0.25));
+        }
+        for sp in &self.spikes {
+            let e = spike_ext(t, *sp);
+            let c = cc(*sp);
+            let warn = spike_warn(t, *sp);
+            let a = if e > 0.05 {
+                0.35 * e
+            } else if warn {
+                0.18 + 0.15 * (t * 14.0).sin().abs()
+            } else {
+                0.05
+            };
+            g.decal(&g.glow, w3(c, 0.04), 0.9, 0.0, col(0.0, 0.9, 0.5, a));
+            if e > 0.5 {
+                g.sprite(&g.glow, &cam, w3(c, 0.5), 1.2, 1.2, col(0.0, 0.9, 0.55, 0.25));
             }
-            if e.age < 0.8 {
-                g.decal(&g.rune, w3(ep, 0.03), 1.2, t * 2.0, col(0.78, 0.9, 0.6, 1.0 - e.age / 0.8));
+        }
+        for (i, (a, b)) in self.tunnels.iter().enumerate() {
+            let hue = [0.5, 0.1, 0.85, 0.3][i % 4];
+            let (pa, pb) = (cc(*a), cc(*b));
+            let n = ((pb - pa).length() / 0.9) as i32;
+            for k in 0..n {
+                let f = (k as f32 + (t * 0.8) % 1.0) / n.max(1) as f32;
+                let p = pa + (pb - pa) * f;
+                g.sprite(&g.glow, &cam, w3(p, 0.08), 0.3, 0.3, col(hue, 0.8, 0.65, 0.18));
+            }
+            for end in [a, b] {
+                let c = cc(*end);
+                g.decal(&g.rune, w3(c, 0.035), 0.85, t * 2.5, col(hue, 0.9, 0.65, 0.8));
+                g.decal(&g.rune, w3(c, 0.036), 0.55, -t * 3.5, col(hue, 0.9, 0.75, 0.7));
+                g.decal(&g.glow, w3(c, 0.04), 1.4, 0.0, col(hue, 0.9, 0.55, 0.35));
+                g.beam(&g.glow, &cam, w3(c, 0.0), 0.9, 3.5, col(hue, 0.8, 0.65, 0.16));
+                g.sprite(&g.glow, &cam, w3(c, 0.7), 1.4, 1.4, col(hue, 0.8, 0.7, 0.3));
+            }
+        }
+        for b in &self.blocks {
+            if hash(b.x * 5, b.y * 11) > 0.5 {
+                let hh = 1.0 + 1.0 * hash(b.x * 3, b.y * 7);
+                g.sprite(&g.glow, &cam, w3(cc(*b), hh + 0.4), 0.8, 0.8, col(mg, 0.8, 0.65, 0.4));
             }
         }
         for b in &self.bolts {
@@ -1723,6 +2351,17 @@ impl Game {
                 text_c(p.kind.label(), sp.x, sp.y, 20.0, col(p.kind.hue(), 0.8, 0.8, a));
             }
         }
+        for e in &self.enemies {
+            if e.kind == EKind::Golem || e.kind == EKind::Turret {
+                let maxhp: i32 = if e.kind == EKind::Golem { 4 } else { 3 };
+                if let Some(sp) = cam.project(w3(self.enemy_world(e), if e.kind == EKind::Golem { 2.1 } else { 1.7 })) {
+                    for i in 0..maxhp {
+                        let x = sp.x - maxhp as f32 * 7.0 + i as f32 * 14.0;
+                        draw_rectangle(x, sp.y, 10.0, 6.0, if i < e.hp { col(0.0, 0.8, 0.55, 1.0) } else { Color::new(0.2, 0.2, 0.2, 0.6) });
+                    }
+                }
+            }
+        }
         for p in &self.popups {
             if let Some(sp) = cam.project(p.pos) {
                 let k = p.age / 1.2;
@@ -1785,6 +2424,7 @@ impl Game {
         draw_text(&format!("{}", self.score), x0, 54.0, 34.0 + self.score_pop * 12.0, WHITE);
         draw_text("LEVEL", x0 + 150.0, 24.0, 18.0, lab);
         draw_text(&format!("{}", self.level), x0 + 150.0, 54.0, 34.0, col(0.14, 0.9, 0.7, 1.0));
+        draw_text(self.level_name, x0 + 345.0, 24.0, 16.0, col(mg, 0.4, 0.7, 0.9));
         draw_text("BEST", x0 + 250.0, 24.0, 18.0, lab);
         draw_text(&format!("{}", self.high.max(self.score)), x0 + 250.0, 54.0, 34.0, col(mg + 0.1, 0.7, 0.78, 1.0));
         let cx = SW - 190.0;
@@ -1925,7 +2565,12 @@ impl Game {
                     }
                 }
             }
-            State::Playing => {}
+            State::Playing => {
+                if self.freeze > 0.0 {
+                    let a = (self.freeze / 0.4).min(1.0);
+                    text_c("GET READY", cx, cy + 120.0, 44.0, Color::new(1.0, 1.0, 1.0, 0.6 * a + 0.2));
+                }
+            }
         }
     }
 }
@@ -2007,6 +2652,10 @@ fn draw_yarn(g: &Gfx, p: Vec2, t: f32, age: f32) {
     }
 }
 
+fn boulder_pos(b: &Boulder) -> Vec2 {
+    cc(b.a) + (cc(b.b) - cc(b.a)) * b.t
+}
+
 fn pickup_pos(p: &Pickup) -> Vec2 {
     if p.kind == Pick::Golden {
         let k = 1.0 - (p.mv / 0.38).clamp(0.0, 1.0);
@@ -2057,12 +2706,26 @@ fn draw_pickup(g: &Gfx, p: &Pickup, t: f32, pos: Vec2, head: Vec2) {
     }
 }
 
-fn draw_enemy(g: &Gfx, p: Vec2, t: f32, sp: f32, head: Vec2) {
-    let y = 0.65 + 0.12 * (t * 2.0 + p.x).sin();
+fn face(p: Vec2, head: Vec2) -> (Vec3, Vec3) {
     let toward = (head - p).try_normalize().unwrap_or(vec2(1.0, 0.0));
     let fw = vec3(toward.x, 0.0, toward.y);
-    let rt = fw.cross(Vec3::Y).normalize_or_zero();
-    let body = col(0.76, 0.55, 0.22, 1.0);
+    (fw, fw.cross(Vec3::Y).normalize_or_zero())
+}
+
+fn draw_enemy(g: &Gfx, e: &Enemy, p: Vec2, t: f32, sp: f32, head: Vec2) {
+    let flash = e.flash > 0.0;
+    match e.kind {
+        EKind::Wisp => draw_wisp(g, p, t, sp, head, flash),
+        EKind::Bat => draw_bat(g, p, t, sp, head, flash),
+        EKind::Golem => draw_golem(g, p, t, sp, head, flash, e.stun),
+        EKind::Turret => draw_turret(g, p, t, sp, head, flash, e.shoot),
+    }
+}
+
+fn draw_wisp(g: &Gfx, p: Vec2, t: f32, sp: f32, head: Vec2, flash: bool) {
+    let y = 0.65 + 0.12 * (t * 2.0 + p.x).sin();
+    let (fw, rt) = face(p, head);
+    let body = if flash { Color::new(1.0, 0.9, 0.9, 1.0) } else { col(0.76, 0.55, 0.22, 1.0) };
     let dark = col(0.78, 0.6, 0.1, 1.0);
     g.ball(w3(p, y), 0.34 * sp, body);
     g.ell(w3(p, y + 0.1 * sp) - fw * 0.04, [rt, Vec3::Y, fw], vec3(0.31, 0.26, 0.31) * sp, dark);
@@ -2073,6 +2736,122 @@ fn draw_enemy(g: &Gfx, p: Vec2, t: f32, sp: f32, head: Vec2) {
     }
     for sd in [-1.0f32, 1.0] {
         g.ball(w3(p, y + 0.05) + fw * 0.27 * sp + rt * sd * 0.12 * sp, 0.06 * sp, col(0.35, 1.0, 0.7, 1.0));
+    }
+}
+
+fn draw_bat(g: &Gfx, p: Vec2, t: f32, sp: f32, head: Vec2, flash: bool) {
+    let y = 1.0 + 0.2 * (t * 7.0 + p.x).sin();
+    let (fw, rt) = face(p, head);
+    let body = if flash { Color::new(1.0, 0.9, 0.9, 1.0) } else { col(0.72, 0.5, 0.25, 1.0) };
+    let wing = col(0.74, 0.45, 0.18, 1.0);
+    let c = w3(p, y);
+    g.ell(c, [rt, Vec3::Y, fw], vec3(0.14, 0.13, 0.2) * sp, body);
+    let flap = (t * 20.0).sin() * 0.7;
+    for s in [-1.0f32, 1.0] {
+        let w = (rt * s * flap.cos() + Vec3::Y * flap.sin()).normalize();
+        let nrm = fw.cross(w).normalize_or_zero();
+        g.ell(c + w * 0.3 * sp, [w, nrm, fw], vec3(0.32, 0.025, 0.2) * sp, wing);
+        g.ell(c + w * 0.55 * sp - fw * 0.05, [w, nrm, fw], vec3(0.2, 0.02, 0.14) * sp, wing);
+        g.ball(c + fw * 0.17 * sp + rt * s * 0.06 * sp + Vec3::Y * 0.04, 0.03 * sp, col(0.0, 1.0, 0.6, 1.0));
+        g.tris(
+            &[[c + Vec3::Y * 0.1 * sp + rt * s * 0.05 * sp + fw * 0.05, c + Vec3::Y * 0.1 * sp + rt * s * 0.1 * sp, c + Vec3::Y * 0.25 * sp + rt * s * 0.08 * sp]],
+            body,
+        );
+    }
+}
+
+fn draw_golem(g: &Gfx, p: Vec2, t: f32, sp: f32, head: Vec2, flash: bool, stun: f32) {
+    let shake = if stun > 0.0 { (t * 40.0).sin() * 0.03 } else { 0.0 };
+    let stone = if flash { Color::new(1.0, 0.9, 0.9, 1.0) } else { col(0.62, 0.1, 0.4, 1.0) };
+    let dark = col(0.62, 0.12, 0.28, 1.0);
+    let (fw, rt) = face(p, head);
+    let c = w3(p, 0.0) + vec3(shake, 0.0, 0.0);
+    let walk = (t * 4.0).sin() * 0.08;
+    g.cuboid(c + vec3(0.0, 0.75, 0.0) * sp, vec3(0.8, 0.9, 0.6) * sp, stone);
+    g.cuboid(c + vec3(0.0, 1.42, 0.0) * sp + fw * 0.05, vec3(0.46, 0.4, 0.46) * sp, stone);
+    for s in [-1.0f32, 1.0] {
+        g.cuboid(c + (rt * s * 0.55 + vec3(0.0, 0.75, 0.0) + fw * walk * s) * sp, vec3(0.24, 0.75, 0.26) * sp, dark);
+        g.cuboid(c + (rt * s * 0.2 + vec3(0.0, 0.2, 0.0) - fw * walk * s) * sp, vec3(0.28, 0.4, 0.3) * sp, dark);
+    }
+}
+
+fn draw_turret(g: &Gfx, p: Vec2, t: f32, sp: f32, head: Vec2, flash: bool, shoot: f32) {
+    let (fw, _) = face(p, head);
+    let c = w3(p, 0.0);
+    let charge = if shoot < 0.6 { 1.0 - shoot / 0.6 } else { 0.0 };
+    g.cylinder(c, 0.2 * sp, 0.7 * sp, col(0.32, 0.6, 0.28, 1.0));
+    g.cylinder(c, 0.38 * sp, 0.12 * sp, col(0.32, 0.4, 0.2, 1.0));
+    let bulb = if flash { Color::new(1.0, 0.9, 0.9, 1.0) } else { col(0.85, 0.6, 0.4 + 0.1 * charge, 1.0) };
+    let bc = c + vec3(0.0, 0.98, 0.0) * sp;
+    g.ball(bc, 0.38 * sp * (1.0 + 0.12 * charge), bulb);
+    for k in 0..5 {
+        let a = t * 0.5 + k as f32 * TAU / 5.0;
+        let pd = vec3(a.cos(), 0.0, a.sin());
+        g.ell(bc + pd * 0.36 * sp + Vec3::Y * 0.1 * sp, [pd, Vec3::Y, pd.cross(Vec3::Y).normalize_or_zero()], vec3(0.2, 0.08, 0.1) * sp, col(0.3, 0.7, 0.35, 1.0));
+    }
+    g.ball(bc + fw * 0.33 * sp, 0.15 * sp * (1.0 + charge * 0.5), col(0.3, 0.5, 0.1 + 0.3 * charge, 1.0));
+}
+
+fn draw_boulder(g: &Gfx, b: &Boulder) {
+    let p = boulder_pos(b);
+    let c = w3(p, 0.46);
+    g.ball(c, 0.46, col(0.08, 0.2, 0.34, 1.0));
+    let d = (cc(b.b) - cc(b.a)).try_normalize().unwrap_or(vec2(1.0, 0.0));
+    let fwd = vec3(d.x, 0.0, d.y);
+    let len = (b.b - b.a).as_vec2().length().max(1.0);
+    let roll = b.t * len / 0.46;
+    for k in 0..5 {
+        let a = roll + k as f32 * TAU / 5.0;
+        let off = (fwd * a.cos() + Vec3::Y * a.sin()) * 0.46;
+        g.ball(c + off, 0.1, col(0.08, 0.3, 0.2, 1.0));
+    }
+}
+
+fn enemy_glow(g: &Gfx, cam: &Cam, e: &Enemy, ep: Vec2, t: f32, sp: f32, head: Vec2) {
+    let (fw, rt) = face(ep, head);
+    match e.kind {
+        EKind::Wisp => {
+            let ey = 0.65 + 0.12 * (t * 2.0 + ep.x).sin();
+            g.sprite(&g.glow, cam, w3(ep, ey), 1.8 * sp, 1.8 * sp, col(0.0, 0.8, 0.4, 0.28));
+            for sd in [-1.0f32, 1.0] {
+                let epos = w3(ep, ey + 0.05) + fw * 0.26 * sp + rt * sd * 0.12 * sp;
+                g.sprite(&g.glow, cam, epos, 0.34 * sp, 0.34 * sp, col(0.0, 1.0, 0.55, 0.95));
+                g.sprite(&g.star, cam, epos, 0.16 * sp, 0.16 * sp, Color::new(1.0, 0.9, 0.9, 0.9));
+            }
+        }
+        EKind::Bat => {
+            let y = 1.0 + 0.2 * (t * 7.0 + ep.x).sin();
+            let c = w3(ep, y);
+            g.sprite(&g.glow, cam, c, 1.3 * sp, 1.3 * sp, col(0.72, 0.8, 0.4, 0.2));
+            for sd in [-1.0f32, 1.0] {
+                let epos = c + fw * 0.18 * sp + rt * sd * 0.06 * sp + Vec3::Y * 0.04;
+                g.sprite(&g.glow, cam, epos, 0.25 * sp, 0.25 * sp, col(0.0, 1.0, 0.55, 0.95));
+            }
+        }
+        EKind::Golem => {
+            let hc = w3(ep, 1.45) + fw * 0.26 * sp;
+            for sd in [-1.0f32, 1.0] {
+                let epos = hc + rt * sd * 0.12 * sp;
+                g.sprite(&g.glow, cam, epos, 0.4 * sp, 0.4 * sp, col(0.08, 1.0, 0.6, 0.95));
+                g.sprite(&g.star, cam, epos, 0.2 * sp, 0.2 * sp, Color::new(1.0, 1.0, 0.9, 0.9));
+            }
+            g.sprite(&g.glow, cam, w3(ep, 0.85) + fw * 0.34 * sp, 0.9 * sp, 0.9 * sp, col(0.62, 0.9, 0.6, 0.5 + 0.2 * (t * 3.0).sin()));
+            if e.stun > 0.0 {
+                for j in 0..3 {
+                    let a = t * 6.0 + j as f32 * TAU / 3.0;
+                    g.sprite(&g.star, cam, w3(ep, 1.95) + vec3(a.cos() * 0.35, 0.0, a.sin() * 0.35), 0.3, 0.3, col(0.13, 0.8, 0.8, 0.9));
+                }
+            }
+        }
+        EKind::Turret => {
+            let ch = if e.shoot < 0.6 { 1.0 - e.shoot / 0.6 } else { 0.0 };
+            let bc = w3(ep, 0.98) + fw * 0.35 * sp;
+            g.sprite(&g.glow, cam, bc, (0.6 + 0.9 * ch) * sp, (0.6 + 0.9 * ch) * sp, col(0.3, 1.0, 0.5, 0.25 + 0.7 * ch));
+            g.sprite(&g.glow, cam, w3(ep, 0.9), 1.6 * sp, 1.6 * sp, col(0.3, 0.8, 0.4, 0.12));
+        }
+    }
+    if e.age < 0.8 {
+        g.decal(&g.rune, w3(ep, 0.03), 1.2, t * 2.0, col(0.78, 0.9, 0.6, 1.0 - e.age / 0.8));
     }
 }
 
@@ -2113,9 +2892,38 @@ fn draw_cat_lit(g: &Gfx, pts: &[Vec2], t: f32, mood: u8, bulges: &[f32], look: V
     if raw.len() == 1 {
         raw.push(raw[0] - vec2(1.0, 0.0));
     }
-    let mut sm = chaikin(&chaikin(&raw));
+    // split the body into contiguous runs (a tunnel teleport leaves a gap)
+    let mut runs: Vec<Vec<Vec2>> = vec![];
+    let mut cur = vec![raw[0]];
+    for w in raw.windows(2) {
+        if (w[1] - w[0]).length() > 1.8 {
+            runs.push(cur);
+            cur = vec![];
+        }
+        cur.push(w[1]);
+    }
+    runs.push(cur);
+    let mut sm: Vec<Vec2> = vec![];
+    let mut joined: Vec<bool> = vec![];
+    let mut run0 = 0;
+    for (ri, r) in runs.iter().enumerate() {
+        let sr = chaikin(&chaikin(r));
+        if ri == 0 {
+            run0 = sr.len();
+        }
+        for (k, p) in sr.iter().enumerate() {
+            sm.push(*p);
+            joined.push(k > 0);
+        }
+    }
     let n = sm.len();
-    let tan: Vec<Vec2> = (0..n).map(|i| (sm[i.saturating_sub(1)] - sm[(i + 1).min(n - 1)]).try_normalize().unwrap_or(vec2(1.0, 0.0))).collect();
+    let tan: Vec<Vec2> = (0..n)
+        .map(|i| {
+            let a = if joined[i] { sm[i - 1] } else { sm[i] };
+            let b = if i + 1 < n && joined[i + 1] { sm[i + 1] } else { sm[i] };
+            (a - b).try_normalize().unwrap_or(vec2(1.0, 0.0))
+        })
+        .collect();
     let start = (n as f32 * 0.6) as usize;
     for i in start..n {
         let k = (i - start) as f32 / (n - start).max(1) as f32;
@@ -2172,7 +2980,7 @@ fn draw_cat_lit(g: &Gfx, pts: &[Vec2], t: f32, mood: u8, bulges: &[f32], look: V
         }
     }
     // collar + bell
-    if n > 12 {
+    if run0 > 12 {
         let i = 7;
         let r = radius(i);
         let nm = vec3(-tan[i].y, 0.0, tan[i].x);
@@ -2185,7 +2993,7 @@ fn draw_cat_lit(g: &Gfx, pts: &[Vec2], t: f32, mood: u8, bulges: &[f32], look: V
 
     // head
     let head = raw[0];
-    let d2 = (head - sm[3.min(n - 1)]).try_normalize().unwrap_or(vec2(1.0, 0.0));
+    let d2 = (head - sm[3.min(run0 - 1)]).try_normalize().unwrap_or(vec2(1.0, 0.0));
     let fwd = vec3(d2.x, 0.0, d2.y);
     let right = fwd.cross(Vec3::Y).normalize_or_zero();
     let hr = 0.58;
@@ -2295,7 +3103,7 @@ async fn load(buf: Vec<f32>, gain: f32) -> Sound {
 #[macroquad::main(window_conf)]
 async fn main() {
     rand::srand(macroquad::miniquad::date::now() as u64);
-    let gfx = Gfx::new(COLS, ROWS);
+    let gfx = Gfx::new(MAXC, MAXR);
     let mut eat_v = Vec::new();
     for k in 0..8 {
         eat_v.push(load(audio::sfx_eat(k), 1.0).await);
@@ -2324,6 +3132,8 @@ async fn main() {
         chest: load(audio::sfx_chest(), 1.0).await,
         hurt: load(audio::sfx_hurt(), 1.0).await,
         gem: load(audio::sfx_gem(), 1.0).await,
+        portal: load(audio::sfx_portal(), 1.0).await,
+        spit: load(audio::sfx_spit(), 1.0).await,
     };
     play_sound(&snd.music, PlaySoundParams { looped: true, volume: MUSIC_VOL });
 

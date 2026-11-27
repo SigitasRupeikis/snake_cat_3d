@@ -492,6 +492,28 @@ pub fn sfx_gem() -> Vec<f32> {
     b
 }
 
+pub fn sfx_portal() -> Vec<f32> {
+    let mut b = vec![];
+    whoosh(&mut b, 0.0, 0.5, 200.0, 7000.0, 0.35, 0.5);
+    whoosh(&mut b, 0.1, 0.4, 6000.0, 300.0, 0.25, 0.4);
+    for (i, m) in [72.0, 79.0, 84.0].iter().enumerate() {
+        bell(&mut b, 0.15 + i as f32 * 0.07, 1.0, mtof(*m), 0.14);
+    }
+    shimmer(&mut b, 0.0, 0.8, mtof(79.0), 0.07);
+    tone(&mut b, 0.0, 0.4, 300.0, 1200.0, 0.1, Wave::Sine, 1.5);
+    reverb(&mut b, 0.8, 0.45);
+    b
+}
+
+pub fn sfx_spit() -> Vec<f32> {
+    let mut b = vec![];
+    tone(&mut b, 0.0, 0.12, 180.0, 700.0, 0.3, Wave::Sine, 1.2);
+    tone(&mut b, 0.04, 0.1, 900.0, 250.0, 0.22, Wave::Sine, 1.2);
+    whoosh(&mut b, 0.0, 0.2, 800.0, 3000.0, 0.15, 0.3);
+    reverb(&mut b, 0.3, 0.25);
+    b
+}
+
 /// Ethereal 8-bar loop: harp arpeggios, shimmering pads, choir swells, celesta melody, heartbeat and shaker.
 pub fn music() -> Vec<f32> {
     let bpm = 92.0;
@@ -596,6 +618,8 @@ mod tests {
             super::sfx_chest(),
             super::sfx_hurt(),
             super::sfx_gem(),
+            super::sfx_portal(),
+            super::sfx_spit(),
         ];
         for c in 0..8 {
             all.push(super::sfx_eat(c));
