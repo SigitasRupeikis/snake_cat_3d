@@ -3,8 +3,8 @@ use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use macroquad::prelude::*;
 use std::f32::consts::{PI, TAU};
 
-pub const MAXC: i32 = 36;
-pub const MAXR: i32 = 28;
+pub const MAXC: i32 = 52;
+pub const MAXR: i32 = 40;
 
 pub fn hash(x: i32, y: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(374761393).wrapping_add((y as u32).wrapping_mul(668265263));
@@ -222,7 +222,7 @@ pub fn make_rune() -> Texture2D {
 
 /// Neutral grey stone floor (tinted per level with the vertex colour). Rune tiles are baked in.
 pub fn make_floor(cols: i32, rows: i32) -> Texture2D {
-    let ts = 40usize;
+    let ts = 32usize;
     let w = cols as usize * ts;
     let h = rows as usize * ts;
     let mut b = Buf::new(w, h, [0, 0, 0, 255]);
@@ -328,6 +328,7 @@ uniform vec3 MoonDir;
 uniform vec3 PointPos;
 uniform vec3 PointCol;
 uniform vec3 MagicCol;
+uniform vec3 FogCol;
 void main() {
     vec4 base = color * texture2D(Texture, uv);
     vec3 n = normalize(wnor);
@@ -343,6 +344,9 @@ void main() {
     float spec = pow(max(dot(n, H), 0.0), 40.0);
     vec3 lit = base.rgb * (vec3(0.46, 0.42, 0.56) + d * vec3(0.62, 0.60, 0.80) + pd * PointCol * 1.7)
              + MagicCol * rim * 0.55 + vec3(spec) * 0.4;
+    float fd = length(CamPos - wpos);
+    float fg = clamp((fd - 26.0) / 60.0, 0.0, 0.8);
+    lit = mix(lit, FogCol, fg);
     gl_FragColor = vec4(lit, base.a);
 }";
 
@@ -351,6 +355,7 @@ pub struct Light {
     pub point_pos: Vec3,
     pub point_col: Vec3,
     pub magic_col: Vec3,
+    pub fog_col: Vec3,
 }
 
 #[derive(Clone, Copy)]
@@ -452,7 +457,7 @@ fn mat(frag: &str, vert: &str, depth_write: bool, blend: BlendState, uniforms: V
 }
 
 impl Gfx {
-    pub fn new(cols: i32, rows: i32) -> Self {
+    pub fn new(_cols: i32, _rows: i32) -> Self {
         let alpha = BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
         let addb = BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::One);
         let u3 = |n: &str| UniformDesc::new(n, UniformType::Float3);
@@ -461,7 +466,7 @@ impl Gfx {
             VERT_LIT,
             true,
             alpha,
-            vec![u3("CamPos"), u3("MoonDir"), u3("PointPos"), u3("PointCol"), u3("MagicCol")],
+            vec![u3("CamPos"), u3("MoonDir"), u3("PointPos"), u3("PointCol"), u3("MagicCol"), u3("FogCol")],
         );
         let add = mat(FRAG_BASIC, VERT_BASIC, false, addb, vec![]);
         let soft = mat(FRAG_BASIC, VERT_BASIC, false, alpha, vec![]);
@@ -486,6 +491,7 @@ impl Gfx {
         self.lit.set_uniform("PointPos", l.point_pos);
         self.lit.set_uniform("PointCol", l.point_col);
         self.lit.set_uniform("MagicCol", l.magic_col);
+        self.lit.set_uniform("FogCol", l.fog_col);
         gl_use_material(&self.lit);
     }
     pub fn use_add(&self) {
@@ -506,7 +512,9 @@ impl Gfx {
             let pos = c + basis[0] * l.x + basis[1] * l.y + basis[2] * l.z;
             let nl = *u / s;
             let n = (basis[0] * nl.x + basis[1] * nl.y + basis[2] * nl.z).normalize_or_zero();
-            vs.push(Vertex { position: pos, uv: self.sp.1[k], color: col, normal: vec4(n.x, n.y, n.z, 0.0) });
+            let ao = 0.62 + 0.38 * ((n.y + 0.9) / 1.25).clamp(0.0, 1.0).powf(0.8);
+            let c2 = [(col[0] as f32 * ao) as u8, (col[1] as f32 * ao) as u8, (col[2] as f32 * ao) as u8, col[3]];
+            vs.push(Vertex { position: pos, uv: self.sp.1[k], color: c2, normal: vec4(n.x, n.y, n.z, 0.0) });
         }
         draw_mesh(&Mesh { vertices: vs, indices: self.sp.2.clone(), texture: None });
     }

@@ -7,11 +7,25 @@ use macroquad::audio::{load_sound_from_bytes, play_sound, set_sound_volume, Play
 use macroquad::color::hsl_to_rgb;
 use macroquad::prelude::*;
 use std::f32::consts::{PI, TAU};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const SW: f32 = 1100.0;
 const SH: f32 = 720.0;
 const HUD: f32 = 62.0;
-const MUSIC_VOL: f32 = 0.5;
+static SFX_VOL: AtomicU32 = AtomicU32::new(0x3f800000);
+static MUS_VOL: AtomicU32 = AtomicU32::new(0x3f000000);
+fn sfx_vol() -> f32 {
+    f32::from_bits(SFX_VOL.load(Ordering::Relaxed))
+}
+fn mus_vol() -> f32 {
+    f32::from_bits(MUS_VOL.load(Ordering::Relaxed))
+}
+fn set_sfx_vol(v: f32) {
+    SFX_VOL.store(v.to_bits(), Ordering::Relaxed);
+}
+fn set_mus_vol(v: f32) {
+    MUS_VOL.store(v.to_bits(), Ordering::Relaxed);
+}
 
 fn window_conf() -> Conf {
     Conf {
@@ -61,7 +75,7 @@ fn text_c(s: &str, cx: f32, y: f32, size: f32, c: Color) {
     draw_text(s, cx - d.width / 2.0, y, size, c);
 }
 fn play(s: &Sound, v: f32) {
-    play_sound(s, PlaySoundParams { looped: false, volume: v });
+    play_sound(s, PlaySoundParams { looped: false, volume: v * sfx_vol() });
 }
 fn draw_paw_icon(x: f32, y: f32, s: f32, c: Color) {
     draw_circle(x, y + s * 0.25, s * 0.5, c);
@@ -94,7 +108,6 @@ struct Particle {
     color: Color,
     grav: f32,
     kind: u8, // 0 dot, 1 heart, 2 sparkle, 3 fur puff, 4 wisp
-    spin: f32,
 }
 struct Ring {
     pos: Vec3,
@@ -144,6 +157,15 @@ struct Sounds {
     gem: Sound,
     portal: Sound,
     spit: Sound,
+    select: Sound,
+    tick: Sound,
+    exitg: Sound,
+    clear: Sound,
+    life: Sound,
+    sprint: Sound,
+    heart: Sound,
+    layer: Sound,
+    amb: Sound,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -151,6 +173,7 @@ enum State {
     Menu,
     Playing,
     Paused,
+    Perk,
     Dead,
 }
 #[derive(PartialEq, Clone, Copy)]
@@ -167,6 +190,7 @@ enum Pick {
     Chest,
     Golden,
     Gem,
+    Life,
 }
 impl Pick {
     fn hue(self) -> f32 {
@@ -183,6 +207,7 @@ impl Pick {
             Pick::Chest => 0.12,
             Pick::Golden => 0.13,
             Pick::Gem => 0.5,
+            Pick::Life => 0.97,
         }
     }
     fn label(self) -> &'static str {
@@ -199,6 +224,7 @@ impl Pick {
             Pick::Chest => "PRIZE CHEST",
             Pick::Golden => "GOLDEN MOUSE",
             Pick::Gem => "GEM",
+            Pick::Life => "EXTRA LIFE",
         }
     }
     fn life(self) -> f32 {
@@ -290,95 +316,135 @@ struct Layout {
     boulders: Vec<(IVec2, IVec2)>,
 }
 
+/// every arena is designed on the original grid and scaled up by 1.5
+fn sc(v: i32) -> i32 {
+    (v as f32 * 1.5).round() as i32
+}
 fn wall_h(l: &mut Layout, x0: i32, x1: i32, y: i32) {
-    for x in x0..=x1 {
-        l.blocks.push(ivec2(x, y));
+    for x in sc(x0)..=sc(x1) {
+        l.blocks.push(ivec2(x, sc(y)));
     }
 }
 fn wall_v(l: &mut Layout, x: i32, y0: i32, y1: i32) {
-    for y in y0..=y1 {
-        l.blocks.push(ivec2(x, y));
+    for y in sc(y0)..=sc(y1) {
+        l.blocks.push(ivec2(sc(x), y));
     }
+}
+fn blk(l: &mut Layout, x: i32, y: i32) {
+    l.blocks.push(ivec2(sc(x), sc(y)));
+}
+/// a spike patch (2x2 cells)
+fn spk(l: &mut Layout, x: i32, y: i32) {
+    let (x, y) = (sc(x), sc(y));
+    for d in [ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1)] {
+        l.spikes.push(ivec2(x, y) + d);
+    }
+}
+fn tun(l: &mut Layout, a: (i32, i32), b: (i32, i32)) {
+    l.tunnels.push((ivec2(sc(a.0), sc(a.1)), ivec2(sc(b.0), sc(b.1))));
+}
+fn bld(l: &mut Layout, a: (i32, i32), b: (i32, i32)) {
+    l.boulders.push((ivec2(sc(a.0), sc(a.1)), ivec2(sc(b.0), sc(b.1))));
 }
 
 fn make_layout(level: u32) -> Layout {
     let idx = ((level - 1) % 5) as usize;
     let (cols, rows, name) = [
-        (28, 20, "MOONLIT LIBRARY"),
-        (20, 20, "CRYSTAL GARDEN"),
-        (34, 22, "GRAND HALL"),
-        (24, 16, "WINDING CORRIDOR"),
-        (30, 26, "MOON COURT"),
+        (sc(28), sc(20), "MOONLIT LIBRARY"),
+        (sc(20), sc(20), "CRYSTAL GARDEN"),
+        (sc(34), sc(22), "GRAND HALL"),
+        (sc(24), sc(16), "WINDING CORRIDOR"),
+        (sc(30), sc(26), "MOON COURT"),
     ][idx];
     let mut l = Layout { cols, rows, name, blocks: vec![], spikes: vec![], tunnels: vec![], boulders: vec![] };
     match idx {
         0 => {
-            for p in [ivec2(6, 5), ivec2(6, 14), ivec2(21, 5), ivec2(21, 14)] {
-                l.blocks.push(p);
+            for p in [(6, 5), (6, 14), (21, 5), (21, 14), (13, 2), (13, 17)] {
+                blk(&mut l, p.0, p.1);
             }
             wall_h(&mut l, 12, 15, 6);
             wall_h(&mut l, 12, 15, 13);
+            wall_v(&mut l, 9, 2, 4);
+            wall_v(&mut l, 18, 15, 17);
         }
         1 => {
             wall_v(&mut l, 10, 1, 6);
             wall_v(&mut l, 10, 13, 18);
             wall_h(&mut l, 13, 17, 10);
-            for p in [ivec2(4, 4), ivec2(15, 4), ivec2(4, 15), ivec2(15, 15)] {
-                l.blocks.push(p);
+            for p in [(4, 4), (15, 4), (4, 15), (15, 15)] {
+                blk(&mut l, p.0, p.1);
             }
-            for p in [ivec2(8, 8), ivec2(11, 8), ivec2(8, 12), ivec2(11, 12)] {
-                l.spikes.push(p);
+            for p in [(8, 8), (11, 8), (8, 12), (11, 12)] {
+                spk(&mut l, p.0, p.1);
             }
-            l.tunnels.push((ivec2(2, 2), ivec2(17, 17)));
-            l.tunnels.push((ivec2(2, 17), ivec2(17, 2)));
+            tun(&mut l, (2, 2), (17, 17));
+            tun(&mut l, (2, 17), (17, 2));
         }
         2 => {
             wall_h(&mut l, 6, 14, 6);
             wall_h(&mut l, 19, 27, 6);
             wall_h(&mut l, 6, 14, 16);
             wall_h(&mut l, 19, 27, 16);
-            for p in [ivec2(16, 9), ivec2(17, 9), ivec2(16, 13), ivec2(17, 13)] {
-                l.blocks.push(p);
+            for p in [(16, 9), (17, 9), (16, 13), (17, 13)] {
+                blk(&mut l, p.0, p.1);
             }
-            for p in [ivec2(16, 11), ivec2(17, 11), ivec2(15, 11), ivec2(18, 11)] {
-                l.spikes.push(p);
+            for p in [(15, 11), (17, 11)] {
+                spk(&mut l, p.0, p.1);
             }
-            l.tunnels.push((ivec2(2, 2), ivec2(31, 19)));
-            l.tunnels.push((ivec2(2, 19), ivec2(31, 2)));
-            l.boulders.push((ivec2(3, 8), ivec2(30, 8)));
-            l.boulders.push((ivec2(3, 14), ivec2(30, 14)));
+            tun(&mut l, (2, 2), (31, 19));
+            tun(&mut l, (2, 19), (31, 2));
+            bld(&mut l, (3, 8), (30, 8));
+            bld(&mut l, (3, 14), (30, 14));
+            bld(&mut l, (24, 1), (24, 20));
         }
         3 => {
             wall_v(&mut l, 15, 0, 10);
             wall_v(&mut l, 19, 5, 15);
-            for p in [ivec2(4, 3), ivec2(4, 13), ivec2(8, 3), ivec2(8, 13)] {
-                l.blocks.push(p);
+            for p in [(4, 3), (4, 13), (8, 3), (8, 13)] {
+                blk(&mut l, p.0, p.1);
             }
-            for p in [ivec2(21, 2), ivec2(21, 3), ivec2(22, 2), ivec2(22, 3), ivec2(21, 12), ivec2(22, 12)] {
-                l.spikes.push(p);
+            for p in [(21, 2), (21, 12)] {
+                spk(&mut l, p.0, p.1);
             }
-            l.tunnels.push((ivec2(1, 1), ivec2(22, 14)));
-            l.tunnels.push((ivec2(1, 14), ivec2(22, 1)));
-            l.boulders.push((ivec2(17, 1), ivec2(17, 14)));
+            tun(&mut l, (1, 1), (22, 14));
+            tun(&mut l, (1, 14), (22, 1));
+            bld(&mut l, (17, 1), (17, 14));
+            bld(&mut l, (3, 1), (3, 6));
         }
         _ => {
             wall_h(&mut l, 11, 20, 8);
             wall_h(&mut l, 11, 20, 17);
             wall_v(&mut l, 11, 8, 17);
             wall_v(&mut l, 20, 8, 17);
-            l.blocks.retain(|b| !((b.y == 8 || b.y == 17) && (b.x == 15 || b.x == 16)) && !((b.x == 11 || b.x == 20) && (b.y == 12 || b.y == 13)));
-            for p in [ivec2(14, 11), ivec2(17, 11), ivec2(14, 14), ivec2(17, 14), ivec2(15, 12), ivec2(16, 13)] {
-                l.spikes.push(p);
+            let (gx0, gx1) = (sc(15), sc(16) + 1);
+            let (gy0, gy1) = (sc(12), sc(13) + 1);
+            let (ry0, ry1) = (sc(8), sc(17));
+            let (rx0, rx1) = (sc(11), sc(20));
+            l.blocks.retain(|b| !((b.y == ry0 || b.y == ry1) && b.x >= gx0 && b.x <= gx1) && !((b.x == rx0 || b.x == rx1) && b.y >= gy0 && b.y <= gy1));
+            for p in [(14, 11), (17, 11), (14, 14), (17, 14)] {
+                spk(&mut l, p.0, p.1);
             }
-            for p in [ivec2(5, 6), ivec2(5, 19), ivec2(24, 6), ivec2(24, 19)] {
-                l.blocks.push(p);
+            for p in [(5, 6), (5, 19), (24, 6), (24, 19)] {
+                blk(&mut l, p.0, p.1);
             }
-            l.tunnels.push((ivec2(2, 2), ivec2(15, 13)));
-            l.tunnels.push((ivec2(27, 23), ivec2(16, 12)));
-            l.boulders.push((ivec2(3, 4), ivec2(27, 4)));
-            l.boulders.push((ivec2(3, 22), ivec2(27, 22)));
-            l.boulders.push((ivec2(4, 2), ivec2(4, 23)));
-            l.boulders.push((ivec2(25, 2), ivec2(25, 23)));
+            tun(&mut l, (2, 2), (15, 13));
+            tun(&mut l, (27, 23), (16, 12));
+            bld(&mut l, (3, 4), (27, 4));
+            bld(&mut l, (3, 22), (27, 22));
+            bld(&mut l, (4, 2), (4, 23));
+            bld(&mut l, (25, 2), (25, 23));
+        }
+    }
+    // a few scattered pillars to fill the bigger arena (never touching other blocks)
+    let extra = (cols * rows / 220) as usize;
+    for _ in 0..extra {
+        for _try in 0..20 {
+            let c = ivec2(rand::gen_range(2, cols - 2), rand::gen_range(2, rows - 2));
+            let near = l.blocks.iter().any(|b| (b.x - c.x).abs() <= 1 && (b.y - c.y).abs() <= 1);
+            if !near {
+                l.blocks.push(c);
+                break;
+            }
         }
     }
     if level > 5 {
@@ -436,6 +502,59 @@ enum Eat {
     Yarn,
 }
 
+#[derive(PartialEq, Clone, Copy)]
+enum Perk {
+    NineLives,
+    ThickFur,
+    QuickClaws,
+    DeepPockets,
+    SweetTooth,
+    Stamina,
+    Aura,
+    Lucky,
+}
+impl Perk {
+    fn all() -> [Perk; 8] {
+        [Perk::NineLives, Perk::ThickFur, Perk::QuickClaws, Perk::DeepPockets, Perk::SweetTooth, Perk::Stamina, Perk::Aura, Perk::Lucky]
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Perk::NineLives => "NINE LIVES",
+            Perk::ThickFur => "THICK FUR",
+            Perk::QuickClaws => "QUICK CLAWS",
+            Perk::DeepPockets => "DEEP POCKETS",
+            Perk::SweetTooth => "SWEET TOOTH",
+            Perk::Stamina => "ENDLESS ZOOM",
+            Perk::Aura => "MOUSE MAGNET",
+            Perk::Lucky => "LUCKY PAWS",
+        }
+    }
+    fn desc(self) -> &'static str {
+        match self {
+            Perk::NineLives => "+1 life right now",
+            Perk::ThickFur => "Hits only cost 2 tail segments",
+            Perk::QuickClaws => "Weapons fire 40% faster",
+            Perk::DeepPockets => "Weapon pickups hold 50% more ammo",
+            Perk::SweetTooth => "Mice are worth 50% more points",
+            Perk::Stamina => "Bigger, faster-refilling sprint bar",
+            Perk::Aura => "Nearby mice drift toward you",
+            Perk::Lucky => "Power-ups last 50% longer",
+        }
+    }
+    fn hue(self) -> f32 {
+        match self {
+            Perk::NineLives => 0.97,
+            Perk::ThickFur => 0.08,
+            Perk::QuickClaws => 0.78,
+            Perk::DeepPockets => 0.55,
+            Perk::SweetTooth => 0.13,
+            Perk::Stamina => 0.35,
+            Perk::Aura => 0.88,
+            Perk::Lucky => 0.3,
+        }
+    }
+}
+
 const CAM_NAMES: [&str; 3] = ["CHASE CAM", "TILTED VIEW", "TOP VIEW"];
 
 struct Game {
@@ -460,10 +579,34 @@ struct Game {
     spikes: Vec<IVec2>,
     tunnels: Vec<(IVec2, IVec2)>,
     boulders: Vec<Boulder>,
+    reach: Vec<bool>,
     level_name: &'static str,
     freeze: f32,
     pending_level: bool,
     start_level: u32,
+    lives: i32,
+    perks: Vec<Perk>,
+    perk_choices: Vec<Perk>,
+    perk_sel: usize,
+    stamina: f32,
+    sprinting: bool,
+    regen_delay: f32,
+    level_mice: u32,
+    exit: Option<IVec2>,
+    exit_t: f32,
+    level_time: f32,
+    mouse_prev: IVec2,
+    mouse_mv: f32,
+    mouse_iv: f32,
+    slowmo: f32,
+    hitstop: f32,
+    fov_kick: f32,
+    danger: f32,
+    heart_t: f32,
+    minimap: bool,
+    scores: Vec<u32>,
+    rank: Option<usize>,
+    clear_bonus: u32,
     weapon: Option<(Weapon, u32)>,
     fire_cd: f32,
     shield: f32,
@@ -511,10 +654,11 @@ struct Game {
 }
 
 impl Game {
-    fn new(high: u32) -> Self {
-        let motes = (0..90)
+    fn new(scores: Vec<u32>) -> Self {
+        let high = scores.first().copied().unwrap_or(0);
+        let motes = (0..140)
             .map(|_| Mote {
-                pos: vec3(rnd(-6.0, 42.0), rnd(0.3, 4.0), rnd(-6.0, 34.0)),
+                pos: vec3(rnd(-6.0, 60.0), rnd(0.3, 4.0), rnd(-6.0, 48.0)),
                 vel: vec3(rnd(-0.3, 0.3), rnd(-0.15, 0.25), rnd(-0.3, 0.3)),
                 ph: rnd(0.0, TAU),
                 size: rnd(0.8, 1.8),
@@ -542,10 +686,34 @@ impl Game {
             spikes: vec![],
             tunnels: vec![],
             boulders: vec![],
+            reach: vec![],
             level_name: "",
             freeze: 0.0,
             pending_level: false,
             start_level: std::env::var("LONGCAT_LEVEL").ok().and_then(|v| v.parse().ok()).unwrap_or(1),
+            lives: 3,
+            perks: vec![],
+            perk_choices: vec![],
+            perk_sel: 0,
+            stamina: 100.0,
+            sprinting: false,
+            regen_delay: 0.0,
+            level_mice: 0,
+            exit: None,
+            exit_t: 0.0,
+            level_time: 0.0,
+            mouse_prev: ivec2(0, 0),
+            mouse_mv: 0.4,
+            mouse_iv: 0.44,
+            slowmo: 0.0,
+            hitstop: 0.0,
+            fov_kick: 0.0,
+            danger: 0.0,
+            heart_t: 0.0,
+            minimap: true,
+            scores,
+            rank: None,
+            clear_bonus: 0,
             weapon: None,
             fire_cd: 0.0,
             shield: 0.0,
@@ -598,6 +766,16 @@ impl Game {
 
     fn reset(&mut self) {
         self.level = self.start_level.max(1);
+        self.lives = 3;
+        self.perks.clear();
+        self.stamina = 100.0;
+        self.sprinting = false;
+        self.regen_delay = 0.0;
+        self.rank = None;
+        self.slowmo = 0.0;
+        self.hitstop = 0.0;
+        self.danger = 0.0;
+        self.clear_bonus = 0;
         self.step = step_for(self.level);
         self.score = 0;
         self.eaten = 0;
@@ -665,11 +843,18 @@ impl Game {
                     self.enemies.push(Enemy { cell: c, prev: c, mv: 0.5, age: 1.0, kind: k, hp, stun: 0.0, shoot: 2.0, flash: 0.0 });
                 }
             }
+            if std::env::var("LONGCAT_DEMO").map_or(false, |v| v == "3") {
+                self.pickups.clear();
+                self.enemies.clear();
+                self.level_mice = self.quota();
+                self.exit = Some(ivec2(self.cols / 4 + 2 + 5, self.rows / 2));
+            }
             if std::env::var("LONGCAT_DEMO").map_or(false, |v| v == "2") {
                 self.pickups.clear();
                 self.enemies.clear();
                 self.eaten = 4;
                 self.mouse = ivec2(self.cols / 4 + 5, self.rows / 2);
+                self.level_mice = self.quota() - 1;
             }
         }
     }
@@ -681,7 +866,127 @@ impl Game {
         [0.78, 0.5, 0.97, 0.3, 0.57][((self.level - 1) % 5) as usize]
     }
     fn cur_step(&self) -> f32 {
-        self.step * if self.slow > 0.0 { 1.7 } else { 1.0 }
+        self.step * if self.slow > 0.0 { 1.7 } else { 1.0 } / if self.sprinting { 1.55 } else { 1.0 }
+    }
+
+    fn has(&self, p: Perk) -> bool {
+        self.perks.contains(&p)
+    }
+    fn stamina_max(&self) -> f32 {
+        if self.has(Perk::Stamina) {
+            150.0
+        } else {
+            100.0
+        }
+    }
+    fn quota(&self) -> u32 {
+        (4 + self.level).min(10)
+    }
+    fn mouse_world(&self) -> Vec2 {
+        let k = 1.0 - (self.mouse_mv / self.mouse_iv.max(0.01)).clamp(0.0, 1.0);
+        cc(self.mouse_prev) + (cc(self.mouse) - cc(self.mouse_prev)) * k
+    }
+    fn time_scale(&self) -> f32 {
+        if self.slowmo > 0.0 {
+            0.3
+        } else if self.hitstop > 0.0 {
+            0.05
+        } else {
+            1.0
+        }
+    }
+    fn real_tick(&mut self, rdt: f32) {
+        self.slowmo = (self.slowmo - rdt).max(0.0);
+        self.hitstop = (self.hitstop - rdt).max(0.0);
+    }
+    fn apply_audio(&self, snd: &Sounds) {
+        let mv = if self.music_on { mus_vol() } else { 0.0 };
+        let calm = if self.state == State::Paused || self.state == State::Perk { 0.45 } else { 1.0 };
+        set_sound_volume(&snd.music, mv * calm * (1.0 - 0.25 * self.danger));
+        set_sound_volume(&snd.layer, mv * calm * self.danger * 1.1);
+        set_sound_volume(&snd.amb, mv * calm * 0.55);
+    }
+    fn update_danger(&mut self, dt: f32) {
+        let head = cc(self.snake[0]);
+        let near = self.enemies.iter().filter(|e| (cc(e.cell) - head).length() < 6.0).count().min(3) as f32;
+        let mut d = near * 0.18 + self.combo as f32 / 8.0 * 0.45;
+        if self.sprinting {
+            d += 0.25;
+        }
+        if self.exit.is_some() {
+            d += 0.3;
+        }
+        if self.lives == 1 {
+            d += 0.2;
+        }
+        if self.zoomies > 0.0 {
+            d += 0.3;
+        }
+        if !self.spores.is_empty() {
+            d += 0.15;
+        }
+        self.danger = lerpf(self.danger, d.clamp(0.0, 1.0), 1.0 - (-dt * 1.2).exp());
+    }
+
+    fn open_exit(&mut self, snd: &Sounds) {
+        let head = self.snake[0];
+        for _ in 0..80 {
+            let c = self.free_cell();
+            if (c - head).as_vec2().length() > 8.0 {
+                self.exit = Some(c);
+                break;
+            }
+        }
+        if self.exit.is_none() {
+            self.exit = Some(self.free_cell());
+        }
+        let c = self.exit.unwrap();
+        let p = w3(cc(c), 0.05);
+        self.ring(p, 1.2, 8.0, col(0.13, 0.9, 0.7, 1.0), 1);
+        self.burst(p + vec3(0.0, 0.5, 0.0), 0.13, 40, 6.0, 0.0, 2);
+        self.popups.push(Popup { pos: vec3(self.fcx(), 2.4, self.fcz()), text: "EXIT OPEN!".to_string(), age: 0.0, color: col(0.13, 0.9, 0.75, 1.0), size: 64.0 });
+        self.popups.push(Popup { pos: vec3(self.fcx(), 1.3, self.fcz()), text: "reach the golden gate".to_string(), age: 0.0, color: col(0.13, 0.6, 0.85, 1.0), size: 28.0 });
+        self.flash = 0.3;
+        self.aurora = 2.0;
+        play(&snd.exitg, 0.9);
+    }
+
+    fn begin_perk(&mut self, snd: &Sounds) {
+        let fast = (45i32 - self.level_time as i32).max(0) as u32;
+        let bonus = (100 * self.level + fast * 5) * self.smul();
+        self.score += bonus;
+        self.clear_bonus = bonus;
+        self.score_pop = 1.0;
+        let mut pool: Vec<Perk> = Perk::all().into_iter().filter(|p| *p == Perk::NineLives || !self.perks.contains(p)).collect();
+        let mut ch = vec![];
+        while ch.len() < 3 && !pool.is_empty() {
+            let i = rand::gen_range(0, pool.len() as i32) as usize;
+            ch.push(pool.remove(i));
+        }
+        self.perk_choices = ch;
+        self.perk_sel = 0;
+        self.state = State::Perk;
+        self.sprinting = false;
+        self.exit = None;
+        self.flash = 0.4;
+        self.aurora = 3.0;
+        let hp = w3(cc(self.snake[0]), 1.0);
+        self.burst(hp, 0.13, 60, 7.0, 4.0, 2);
+        self.burst(hp, 0.9, 30, 6.0, 4.0, 1);
+        play(&snd.clear, 0.9);
+    }
+
+    fn choose_perk(&mut self, i: usize, snd: &Sounds) {
+        let p = self.perk_choices[i];
+        match p {
+            Perk::NineLives => self.lives = (self.lives + 1).min(9),
+            _ => self.perks.push(p),
+        }
+        play(&snd.select, 0.9);
+        self.level += 1;
+        self.state = State::Playing;
+        self.next_level(snd);
+        self.stamina = self.stamina_max();
     }
 
     fn fcx(&self) -> f32 {
@@ -718,6 +1023,9 @@ impl Game {
         loop {
             let c = ivec2(rand::gen_range(0, self.cols), rand::gen_range(0, self.rows));
             if self.is_blocked(c)
+                || !self.reach.get(self.idx(c)).copied().unwrap_or(true)
+                || self.is_blocked(c + ivec2(0, 1))
+                || self.exit == Some(c)
                 || self.is_tunnel(c)
                 || self.spikes.contains(&c)
                 || self.snake.contains(&c)
@@ -754,6 +1062,28 @@ impl Game {
         self.boulders = lay.boulders.iter().map(|(a, b)| Boulder { a: *a, b: *b, t: rnd(0.0, 1.0), dir: 1.0, spd: 2.6 + 0.25 * lvl }).collect();
         let sx = self.cols / 4 + 2;
         let sy = self.rows / 2;
+        // flood-fill from the start so nothing ever spawns in a sealed-off pocket
+        let mut reach = vec![false; (self.cols * self.rows) as usize];
+        let start = ivec2(sx, sy);
+        let si = self.idx(start);
+        reach[si] = true;
+        let mut stack = vec![start];
+        while let Some(c) = stack.pop() {
+            let mut nb = vec![c + ivec2(1, 0), c + ivec2(-1, 0), c + ivec2(0, 1), c + ivec2(0, -1)];
+            if let Some(ex) = self.tunnel_exit(c) {
+                nb.push(ex);
+            }
+            for n2 in nb {
+                if self.inb(n2) {
+                    let i = self.idx(n2);
+                    if !self.blocked[i] && !reach[i] {
+                        reach[i] = true;
+                        stack.push(n2);
+                    }
+                }
+            }
+        }
+        self.reach = reach;
         let n = len.min((sx + 1) as usize).max(4);
         self.snake = (0..n as i32).map(|i| ivec2(sx - i, sy)).collect();
         self.prev = self.snake.clone();
@@ -771,6 +1101,12 @@ impl Game {
         self.mouse_age = 0.0;
         self.last_head = cc(self.snake[0]);
         self.bulges.clear();
+        self.mouse_prev = self.mouse;
+        self.mouse_mv = 0.4;
+        self.exit = None;
+        self.exit_t = 0.0;
+        self.level_mice = 0;
+        self.level_time = 0.0;
     }
 
     fn next_level(&mut self, snd: &Sounds) {
@@ -820,7 +1156,6 @@ impl Game {
                     _ => grav,
                 },
                 kind,
-                spin: rnd(0.0, TAU),
             });
         }
     }
@@ -843,6 +1178,50 @@ impl Game {
     }
 
     fn die(&mut self, snd: &Sounds) {
+        self.lives -= 1;
+        if self.lives > 0 {
+            self.lose_life(snd);
+        } else {
+            self.final_death(snd);
+        }
+    }
+
+    fn lose_life(&mut self, snd: &Sounds) {
+        let p = w3(cc(self.snake[0]), 0.5);
+        for k in 0..self.snake.len() {
+            let sp = w3(cc(self.snake[k]), 0.5);
+            self.burst(sp, 0.08, 3, 4.0, 5.0, 3);
+            self.burst(sp, 0.12, 2, 5.0, 5.0, 2);
+        }
+        self.ring(vec3(p.x, 0.05, p.z), 0.9, 7.0, col(0.0, 0.9, 0.6, 1.0), 0);
+        self.shake = 1.0;
+        self.flash = 0.5;
+        self.hurt_flash = 0.8;
+        self.combo = 0;
+        self.slowmo = 0.7;
+        play(&snd.die, 0.7);
+        self.popups.push(Popup { pos: p + vec3(0.0, 1.5, 0.0), text: format!("LIFE LOST!  {} left", self.lives), age: 0.0, color: col(0.0, 0.9, 0.7, 1.0), size: 42.0 });
+        let sx = self.cols / 4 + 2;
+        let sy = self.rows / 2;
+        let n = (self.snake.len() * 2 / 3).max(4).min((sx + 1) as usize);
+        self.snake = (0..n as i32).map(|i| ivec2(sx - i, sy)).collect();
+        self.prev = self.snake.clone();
+        self.dir = ivec2(1, 0);
+        self.queue.clear();
+        self.timer = 0.0;
+        let start = ivec2(sx, sy);
+        self.enemies.retain(|e| (e.cell - start).as_vec2().length() > 7.0);
+        self.spores.clear();
+        self.bolts.clear();
+        self.invuln = 3.0;
+        self.freeze = 1.2;
+        self.sprinting = false;
+        self.grow = 0;
+        self.bulges.clear();
+        self.last_head = cc(start);
+    }
+
+    fn final_death(&mut self, snd: &Sounds) {
         self.state = State::Dead;
         self.prev = self.snake.clone();
         self.shake = 1.2;
@@ -850,17 +1229,24 @@ impl Game {
         self.pop_t = 0.0;
         self.pop_n = 0;
         self.combo = 0;
+        self.slowmo = 1.0;
         play(&snd.die, 0.9);
         let hp = cc(self.snake[0]);
         self.last_head = hp;
         let p = w3(hp, 0.05);
         self.ring(p, 0.9, 8.0, col(0.0, 0.9, 0.6, 1.0), 0);
         self.ring(p, 1.2, 6.0, col(self.magic(), 0.9, 0.6, 1.0), 1);
-        if self.score > self.high {
-            self.high = self.score;
-            self.new_high = true;
-            let _ = std::fs::write("longcat3d_highscore.txt", self.high.to_string());
+        let rank = self.scores.iter().position(|&s| self.score > s).unwrap_or(self.scores.len());
+        self.rank = None;
+        if self.score > 0 && rank < 5 {
+            self.scores.insert(rank, self.score);
+            self.scores.truncate(5);
+            self.rank = Some(rank);
+            let txt = self.scores.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("\n");
+            let _ = std::fs::write("longcat3d_scores.txt", txt);
         }
+        self.new_high = self.rank == Some(0);
+        self.high = self.scores.first().copied().unwrap_or(0);
     }
 
     fn on_eat(&mut self, pos: Vec3, what: Eat, snd: &Sounds) {
@@ -872,7 +1258,7 @@ impl Game {
         self.combo_t = 3.0;
         let mult = self.combo.min(8);
         let base = match what {
-            Eat::Mouse => 10,
+            Eat::Mouse => if self.has(Perk::SweetTooth) { 15 } else { 10 },
             Eat::Fish => 50,
             Eat::Yarn => 30,
         };
@@ -917,12 +1303,14 @@ impl Game {
             }
             Eat::Mouse => {
                 self.eaten += 1;
+                self.level_mice += 1;
                 self.mouse = self.free_cell();
+                self.mouse_prev = self.mouse;
                 self.mouse_age = 0.0;
+                self.stamina = (self.stamina + 28.0).min(self.stamina_max());
                 play(&snd.eat[(mult - 1) as usize], 0.7);
-                if self.eaten % 5 == 0 {
-                    self.level += 1;
-                    self.pending_level = true;
+                if self.level_mice >= self.quota() && self.exit.is_none() {
+                    self.open_exit(snd);
                 }
                 if rnd(0.0, 1.0) < 0.3 {
                     self.spawn_pickup(None);
@@ -966,6 +1354,7 @@ impl Game {
             (Pick::Lightning, 8),
             (Pick::Chest, 7),
             (Pick::Golden, 5),
+            (Pick::Life, 3),
         ];
         let total: i32 = table.iter().map(|t| t.1).sum();
         let mut r = rand::gen_range(0, total);
@@ -984,13 +1373,17 @@ impl Game {
         }
         let kind = kind.unwrap_or_else(Self::random_pick);
         let cell = self.free_cell();
-        self.pickups.push(Pickup { cell, prev: cell, left: kind.life(), age: 0.0, kind, mv: 0.4 });
+        let left = kind.life() * if self.has(Perk::Lucky) { 1.5 } else { 1.0 };
+        self.pickups.push(Pickup { cell, prev: cell, left, age: 0.0, kind, mv: 0.4 });
         let p = w3(cc(cell), 0.5);
         self.ring(vec3(p.x, 0.05, p.z), 0.8, 2.0, col(kind.hue(), 0.9, 0.7, 1.0), 1);
     }
 
     fn give_weapon(&mut self, w: Weapon) {
-        let add = w.ammo();
+        let mut add = w.ammo();
+        if self.has(Perk::DeepPockets) {
+            add = add * 3 / 2;
+        }
         self.weapon = match self.weapon {
             Some((cw, a)) if cw == w => Some((w, a + add)),
             _ => Some((w, add)),
@@ -1014,19 +1407,19 @@ impl Game {
             Pick::Fish => self.on_eat(pos, Eat::Fish, snd),
             Pick::Yarn => self.on_eat(pos, Eat::Yarn, snd),
             Pick::Shield => {
-                self.shield = 10.0;
+                self.shield = 10.0 * if self.has(Perk::Lucky) { 1.5 } else { 1.0 };
                 self.pickup_fx(pos, kind.hue(), "SHIELD!", snd, false);
             }
             Pick::Magnet => {
-                self.magnet = 10.0;
+                self.magnet = 10.0 * if self.has(Perk::Lucky) { 1.5 } else { 1.0 };
                 self.pickup_fx(pos, kind.hue(), "MAGNET!", snd, false);
             }
             Pick::Ghost => {
-                self.ghost = 8.0;
+                self.ghost = 8.0 * if self.has(Perk::Lucky) { 1.5 } else { 1.0 };
                 self.pickup_fx(pos, kind.hue(), "GHOST PAWS!", snd, false);
             }
             Pick::Double => {
-                self.double = 12.0;
+                self.double = 12.0 * if self.has(Perk::Lucky) { 1.5 } else { 1.0 };
                 self.pickup_fx(pos, kind.hue(), "DOUBLE SCORE!", snd, false);
             }
             Pick::Bolt | Pick::Meow | Pick::Lightning => {
@@ -1037,6 +1430,11 @@ impl Game {
                 };
                 self.give_weapon(w);
                 self.pickup_fx(pos, kind.hue(), &format!("{}  SPACE to fire", w.name()), snd, true);
+            }
+            Pick::Life => {
+                self.lives = (self.lives + 1).min(9);
+                self.pickup_fx(pos, kind.hue(), "EXTRA LIFE!", snd, false);
+                play(&snd.life, 0.9);
             }
             Pick::Gem => {
                 self.score += 25 * self.smul();
@@ -1123,6 +1521,7 @@ impl Game {
         if e.kind == EKind::Golem || e.kind == EKind::Turret {
             self.burst(p, 0.08, 30, 6.0, 6.0, 3);
             self.shake = self.shake.max(0.3);
+            self.hitstop = 0.08;
         }
         play(&snd.enemy, 0.7);
         let prob = if e.kind == EKind::Golem { 1.0 } else { 0.6 };
@@ -1156,7 +1555,9 @@ impl Game {
             self.burst(p, 0.52, 10, 4.0, 2.0, 2);
             return;
         }
-        let new_len = self.snake.len().saturating_sub(3).max(4);
+        let cut = if self.has(Perk::ThickFur) { 2 } else { 3 };
+        let new_len = self.snake.len().saturating_sub(cut).max(4);
+        self.hitstop = 0.08;
         for k in new_len..self.snake.len() {
             let sp = w3(cc(self.snake[k]), 0.5);
             self.burst(sp, 0.08, 6, 4.0, 5.0, 3);
@@ -1169,7 +1570,7 @@ impl Game {
         self.hurt_flash = 0.5;
         self.combo = 0;
         play(&snd.hurt, 0.9);
-        self.popups.push(Popup { pos: p + vec3(0.0, 1.0, 0.0), text: "OUCH! -3".to_string(), age: 0.0, color: col(0.0, 0.9, 0.65, 1.0), size: 34.0 });
+        self.popups.push(Popup { pos: p + vec3(0.0, 1.0, 0.0), text: format!("OUCH! -{}", cut), age: 0.0, color: col(0.0, 0.9, 0.65, 1.0), size: 34.0 });
     }
 
     fn enemy_hit(&mut self, i: usize, snd: &Sounds) {
@@ -1288,6 +1689,9 @@ impl Game {
                 play(&snd.zap, 0.8);
             }
         }
+        if self.has(Perk::QuickClaws) {
+            self.fire_cd *= 0.6;
+        }
         let left = ammo - 1;
         self.weapon = if left == 0 { None } else { Some((w, left)) };
     }
@@ -1303,6 +1707,41 @@ impl Game {
         self.hurt_flash = (self.hurt_flash - dt * 2.0).max(0.0);
         let (cols, rows) = (self.cols, self.rows);
         let head = self.snake[0];
+        self.level_time += dt;
+        if self.exit.is_some() {
+            self.exit_t += dt;
+        }
+        self.mouse_mv -= edt;
+        if self.mouse_mv <= 0.0 {
+            let iv = (0.44 - 0.015 * self.level as f32).max(0.22);
+            self.mouse_mv += iv;
+            self.mouse_iv = iv;
+            self.mouse_prev = self.mouse;
+            if (cc(self.mouse) - cc(head)).length() < 5.0 && rnd(0.0, 1.0) < 0.75 {
+                let mut best = self.mouse;
+                let mut bd = (self.mouse - head).as_vec2().length();
+                for d in [ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1)] {
+                    let n = self.mouse + d;
+                    if !self.inb(n)
+                        || self.is_blocked(n)
+                        || self.is_tunnel(n)
+                        || self.spikes.contains(&n)
+                        || self.snake.contains(&n)
+                        || self.exit == Some(n)
+                        || self.pickups.iter().any(|p| p.cell == n)
+                        || self.enemies.iter().any(|e| e.cell == n)
+                    {
+                        continue;
+                    }
+                    let dd = (n - head).as_vec2().length() + rnd(0.0, 0.6);
+                    if dd > bd {
+                        bd = dd;
+                        best = n;
+                    }
+                }
+                self.mouse = best;
+            }
+        }
 
         // pickups
         let occupied: Vec<IVec2> = self.pickups.iter().map(|p| p.cell).collect();
@@ -1364,7 +1803,7 @@ impl Game {
 
         // enemy spawning
         self.spawn_t -= dt;
-        let target = (((self.eaten + 1) / 3).min(6) as usize + self.level as usize / 3).min(9);
+        let target = (((((self.eaten + 1) / 3).min(6) as usize + self.level as usize / 3).min(9) + (self.exit_t / 12.0) as usize) * 3 / 2).min(16);
         if self.enemies.len() < target && self.spawn_t <= 0.0 {
             self.spawn_t = rnd(3.0, 5.0);
             let turrets = self.enemies.iter().filter(|e| e.kind == EKind::Turret).count();
@@ -1593,6 +2032,13 @@ impl Game {
         for (p, h) in sparks {
             self.burst(p, h, 1, 0.8, 0.0, 4);
         }
+        if let Some(e) = self.exit {
+            if rnd(0.0, 1.0) < 0.6 {
+                let c = cc(e);
+                let a = rnd(0.0, TAU);
+                self.burst(vec3(c.x + a.cos() * 0.8, 0.1, c.y + a.sin() * 0.8), 0.13, 1, 1.0, 0.0, 4);
+            }
+        }
     }
 
     fn step_once(&mut self, snd: &Sounds) {
@@ -1602,6 +2048,7 @@ impl Game {
         if self.magnet > 0.0 {
             let h = self.snake[0];
             self.mouse = self.pull(self.mouse, h);
+            self.mouse_prev = self.mouse;
             for i in 0..self.pickups.len() {
                 if self.pickups[i].kind == Pick::Gem {
                     let c = self.pickups[i].cell;
@@ -1609,6 +2056,13 @@ impl Game {
                     self.pickups[i].cell = nc;
                     self.pickups[i].prev = nc;
                 }
+            }
+        }
+        if self.has(Perk::Aura) && self.magnet <= 0.0 {
+            let h = self.snake[0];
+            if (self.mouse - h).as_vec2().length() <= 3.5 {
+                self.mouse = self.pull(self.mouse, h);
+                self.mouse_prev = self.mouse;
             }
         }
         let old = self.snake.clone();
@@ -1638,7 +2092,7 @@ impl Game {
         let check_len = if grows { self.snake.len() } else { self.snake.len() - 1 };
         let hit_wall = !self.inb(head);
         let hit_block = self.ghost <= 0.0 && self.is_blocked(head);
-        let hit_spike = self.ghost <= 0.0 && self.shield <= 0.0 && self.spikes.contains(&head) && spike_ext(self.t, head) > 0.6;
+        let hit_spike = self.ghost <= 0.0 && self.shield <= 0.0 && self.invuln <= 0.0 && self.spikes.contains(&head) && spike_ext(self.t, head) > 0.6;
         let hit_self = self.ghost <= 0.0 && self.snake[..check_len].contains(&head);
         if hit_wall || hit_block || hit_spike || hit_self {
             self.die(snd);
@@ -1684,9 +2138,12 @@ impl Game {
             self.collect(pk.kind, hp, snd);
         }
         self.check_enemy_hits(snd);
+        if self.exit == Some(head) {
+            self.pending_level = true;
+        }
         if self.pending_level {
             self.pending_level = false;
-            self.next_level(snd);
+            self.begin_perk(snd);
         }
     }
 
@@ -1713,11 +2170,16 @@ impl Game {
         self.cam.pos = self.cam.pos.lerp(pos, k);
         self.cam.target = self.cam.target.lerp(target, k);
         self.cam.up = up;
-        self.cam.fovy = lerpf(self.cam.fovy, fov, k);
+        let kick_t = if self.sprinting && self.state == State::Playing { 7.0 } else { 0.0 };
+        self.fov_kick = lerpf(self.fov_kick, kick_t, 1.0 - (-dt * 6.0).exp());
+        self.cam.fovy = lerpf(self.cam.fovy, fov + self.fov_kick.to_radians(), k);
     }
 
     fn update(&mut self, dt: f32, snd: &Sounds) {
         self.t += dt;
+        if self.state != State::Playing {
+            self.danger = lerpf(self.danger, 0.0, 1.0 - (-dt * 1.5).exp());
+        }
         self.shake = (self.shake - dt * 1.8).max(0.0);
         self.flash = (self.flash - dt * 2.5).max(0.0);
         self.score_pop = (self.score_pop - dt * 3.0).max(0.0);
@@ -1773,7 +2235,21 @@ impl Game {
 
         if is_key_pressed(KeyCode::M) {
             self.music_on = !self.music_on;
-            set_sound_volume(&snd.music, if self.music_on { MUSIC_VOL } else { 0.0 });
+        }
+        if is_key_pressed(KeyCode::Minus) {
+            set_mus_vol((mus_vol() - 0.1).max(0.0));
+        }
+        if is_key_pressed(KeyCode::Equal) {
+            set_mus_vol((mus_vol() + 0.1).min(1.0));
+        }
+        if is_key_pressed(KeyCode::LeftBracket) {
+            set_sfx_vol((sfx_vol() - 0.1).max(0.0));
+        }
+        if is_key_pressed(KeyCode::RightBracket) {
+            set_sfx_vol((sfx_vol() + 0.1).min(1.0));
+        }
+        if is_key_pressed(KeyCode::Tab) {
+            self.minimap = !self.minimap;
         }
         if is_key_pressed(KeyCode::C) {
             self.cam_mode = (self.cam_mode + 1) % 3;
@@ -1831,6 +2307,34 @@ impl Game {
                         play(&snd.turn, 0.5);
                     }
                 }
+                let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+                let want = shift && self.stamina > 4.0 && self.freeze <= 0.0;
+                if want && !self.sprinting {
+                    play(&snd.sprint, 0.5);
+                }
+                self.sprinting = want;
+                let smax = self.stamina_max();
+                if self.sprinting {
+                    self.stamina = (self.stamina - 45.0 * dt).max(0.0);
+                    self.regen_delay = 0.8;
+                    if self.stamina <= 0.0 {
+                        self.sprinting = false;
+                    }
+                } else {
+                    self.regen_delay -= dt;
+                    if self.regen_delay <= 0.0 {
+                        let rate = if self.has(Perk::Stamina) { 28.0 } else { 17.0 };
+                        self.stamina = (self.stamina + rate * dt).min(smax);
+                    }
+                }
+                self.update_danger(dt);
+                if self.lives == 1 {
+                    self.heart_t -= dt;
+                    if self.heart_t <= 0.0 {
+                        self.heart_t = 1.1;
+                        play(&snd.heart, 0.55);
+                    }
+                }
                 if self.combo_t > 0.0 {
                     self.combo_t -= dt;
                     if self.combo_t <= 0.0 {
@@ -1878,6 +2382,30 @@ impl Game {
                         if rnd(0.0, 1.0) < 0.25 {
                             self.burst(head, 0.12, 1, 0.7, 0.0, 2);
                         }
+                    }
+                }
+            }
+            State::Perk => {
+                let n = self.perk_choices.len();
+                if n > 0 {
+                    if is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A) {
+                        self.perk_sel = (self.perk_sel + n - 1) % n;
+                        play(&snd.tick, 0.6);
+                    }
+                    if is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D) {
+                        self.perk_sel = (self.perk_sel + 1) % n;
+                        play(&snd.tick, 0.6);
+                    }
+                    for (k, key) in [KeyCode::Key1, KeyCode::Key2, KeyCode::Key3].iter().enumerate() {
+                        if is_key_pressed(*key) && k < n {
+                            self.choose_perk(k, snd);
+                            return;
+                        }
+                    }
+                    if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+                        let i = self.perk_sel;
+                        self.choose_perk(i, snd);
+                        return;
                     }
                 }
             }
@@ -1942,7 +2470,7 @@ impl Game {
         let head2 = pts.first().copied().unwrap_or(self.last_head);
         let head3 = w3(head2, 0.0);
         let mgc = col(mg, 0.85, 0.6, 1.0);
-        let light = Light { cam_pos: cam.pos, point_pos: head3 + vec3(0.0, 1.6, 0.0), point_col: c3(mgc), magic_col: c3(mgc) };
+        let light = Light { cam_pos: cam.pos, point_pos: head3 + vec3(0.0, 1.6, 0.0), point_col: c3(mgc), magic_col: c3(mgc), fog_col: c3(col(theme, 0.5, 0.03, 1.0)) };
 
         // ---- pass A: lit world ----
         g.use_lit(&light);
@@ -1961,7 +2489,7 @@ impl Game {
             g.crystal(vec3(p.x, 3.4 + (t * 1.5 + p.x).sin() * 0.15, p.y), 0.32, t * 0.8, col(mg, 0.8, 0.6, 1.0));
         }
         for b in &self.blocks {
-            let hh = 1.0 + 1.0 * hash(b.x * 3, b.y * 7);
+            let hh = 0.55 + 0.35 * hash(b.x * 3, b.y * 7);
             let c = cc(*b);
             g.cuboid(vec3(c.x, hh * 0.5, c.y), vec3(0.94, hh, 0.94), col(theme + 0.02 * hash(b.x, b.y), 0.28, 0.17 + 0.08 * hash(b.x * 2, b.y), 1.0));
             g.cuboid(vec3(c.x, hh + 0.05, c.y), vec3(1.0, 0.1, 1.0), col(theme, 0.3, 0.3, 1.0));
@@ -1994,6 +2522,14 @@ impl Game {
                 g.crystal(vec3(c.x + 0.45, 0.8, c.y), 0.12, -t * 1.5, col(hue, 0.9, 0.6, 1.0));
             }
         }
+        if let Some(e) = self.exit {
+            let c = cc(e);
+            let gold = col(0.12, 0.85, 0.5, 1.0);
+            g.cuboid(vec3(c.x - 0.75, 1.0, c.y), vec3(0.34, 2.0, 0.34), gold);
+            g.cuboid(vec3(c.x + 0.75, 1.0, c.y), vec3(0.34, 2.0, 0.34), gold);
+            g.cuboid(vec3(c.x, 2.1, c.y), vec3(1.84, 0.3, 0.38), gold);
+            g.crystal(vec3(c.x, 2.65 + 0.1 * (t * 2.0).sin(), c.y), 0.22, t, col(0.13, 0.9, 0.65, 1.0));
+        }
 
         // ---- pass B: soft shadows ----
         g.use_soft();
@@ -2004,7 +2540,7 @@ impl Game {
             }
         }
         if self.state != State::Menu {
-            g.decal(&g.glow, w3(cc(self.mouse), 0.02), 0.5, 0.0, shadow);
+            g.decal(&g.glow, w3(self.mouse_world(), 0.02), 0.5, 0.0, shadow);
             for p in &self.pickups {
                 g.decal(&g.glow, w3(pickup_pos(p), 0.02), 0.5, 0.0, shadow);
             }
@@ -2019,7 +2555,7 @@ impl Game {
         // ---- pass C: lit objects ----
         g.use_lit(&light);
         if self.state != State::Menu {
-            let mc = cc(self.mouse);
+            let mc = self.mouse_world();
             let away = mc - head2;
             let fear = ((6.0 - away.length()) / 6.0).clamp(0.0, 1.0);
             draw_mouse(g, mc, t, self.mouse_age, away, fear, false);
@@ -2038,7 +2574,7 @@ impl Game {
                 g.ball(s.pos, 0.17, col(0.3, 0.85, 0.55, 1.0));
             }
         }
-        let look = if self.state == State::Menu { vec2(self.fcx(), self.fcz()) } else { cc(self.mouse) };
+        let look = if self.state == State::Menu { vec2(self.fcx(), self.fcz()) } else { self.mouse_world() };
         let mood = if self.state == State::Dead {
             2
         } else if self.ghost > 0.0 {
@@ -2084,10 +2620,11 @@ impl Game {
             g.sprite(&g.star, &cam, p, 1.3, 1.3, Color::new(1.0, 1.0, 1.0, 0.25 + 0.7 * tw));
         }
         let ak = 0.5 + (self.aurora / 1.0).min(1.5) * 1.2;
-        for i in 0..44 {
+        let n_aur = ((self.cols as f32 + 30.0) / 1.5) as i32;
+        for i in 0..n_aur {
             let x = -14.0 + i as f32 * 1.5;
             let h = 7.0 + (x * 0.2 + t * 0.7).sin() * 2.5 + (x * 0.5 - t).sin();
-            let hue = 0.35 + i as f32 / 44.0 * 0.45 + t * 0.02;
+            let hue = 0.35 + i as f32 / n_aur as f32 * 0.45 + t * 0.02;
             g.beam(&g.glow, &cam, vec3(x, 1.0 + (x * 0.15 + t * 0.5).sin(), -13.0 + (x * 0.3 + t * 0.4).sin() * 1.5), 3.2, h, col(hue, 0.9, 0.55, 0.10 * ak));
         }
         // floor magic
@@ -2146,7 +2683,7 @@ impl Game {
             g.sprite(&g.star, &cam, m.pos, m.size * 0.22, m.size * 0.22, Color::new(1.0, 1.0, 1.0, a));
         }
         if self.state != State::Menu {
-            let mc = cc(self.mouse);
+            let mc = self.mouse_world();
             let pop = ease_out_back((self.mouse_age * 2.5).min(1.0));
             g.decal(&g.rune, w3(mc, 0.03), 0.95 * pop, t * 0.8, col(mg, 0.8, 0.7, 0.55));
             g.sprite(&g.glow, &cam, w3(mc, 0.35), 1.9, 1.9, col(mg, 0.8, 0.65, 0.28));
@@ -2231,9 +2768,19 @@ impl Game {
                 g.sprite(&g.glow, &cam, w3(c, 0.7), 1.4, 1.4, col(hue, 0.8, 0.7, 0.3));
             }
         }
+        if let Some(e) = self.exit {
+            let c = cc(e);
+            let pulse = 0.5 + 0.5 * (t * 3.0).sin();
+            g.beam(&g.glow, &cam, w3(c, 0.0), 1.8, 10.0, col(0.13, 0.8, 0.7, 0.18 + 0.1 * pulse));
+            g.decal(&g.rune, w3(c, 0.04), 1.7, t * 1.2, col(0.13, 0.9, 0.7, 0.9));
+            g.decal(&g.rune, w3(c, 0.045), 1.0, -t * 2.0, col(0.13, 0.9, 0.85, 0.8));
+            g.decal(&g.glow, w3(c, 0.05), 3.2, 0.0, col(0.13, 0.9, 0.55, 0.3 + 0.2 * pulse));
+            g.sprite(&g.glow, &cam, w3(c, 1.2), 4.5, 4.5, col(0.13, 0.9, 0.7, 0.25 + 0.15 * pulse));
+            g.sprite(&g.star, &cam, w3(c, 1.2), 1.8 + 0.5 * pulse, 1.8 + 0.5 * pulse, Color::new(1.0, 1.0, 0.85, 0.85));
+        }
         for b in &self.blocks {
             if hash(b.x * 5, b.y * 11) > 0.5 {
-                let hh = 1.0 + 1.0 * hash(b.x * 3, b.y * 7);
+                let hh = 0.55 + 0.35 * hash(b.x * 3, b.y * 7);
                 g.sprite(&g.glow, &cam, w3(cc(*b), hh + 0.4), 0.8, 0.8, col(mg, 0.8, 0.65, 0.4));
             }
         }
@@ -2351,6 +2898,59 @@ impl Game {
                 text_c(p.kind.label(), sp.x, sp.y, 20.0, col(p.kind.hue(), 0.8, 0.8, a));
             }
         }
+        if self.state == State::Playing {
+            let mp = self.mouse_world();
+            let sp = cam.project(w3(mp, 1.1));
+            let a = 0.6 + 0.4 * (t * 6.0).sin();
+            let c = Color::new(1.0, 1.0, 1.0, a);
+            match sp {
+                Some(sp) if sp.x > 50.0 && sp.x < SW - 50.0 && sp.y > HUD + 30.0 && sp.y < SH - 70.0 => {
+                    draw_triangle(vec2(sp.x - 9.0, sp.y - 34.0), vec2(sp.x + 9.0, sp.y - 34.0), vec2(sp.x, sp.y - 16.0), Color::new(0.0, 0.0, 0.0, 0.5));
+                    draw_triangle(vec2(sp.x - 7.0, sp.y - 32.0), vec2(sp.x + 7.0, sp.y - 32.0), vec2(sp.x, sp.y - 18.0), c);
+                }
+                other => {
+                    let center = vec2(SW / 2.0, SH / 2.0 + 20.0);
+                    let target = other.unwrap_or(center + vec2(0.0, 300.0));
+                    let d = (target - center).try_normalize().unwrap_or(vec2(0.0, 1.0));
+                    let sx = (SW / 2.0 - 60.0) / d.x.abs().max(0.001);
+                    let sy = (SH / 2.0 - 110.0) / d.y.abs().max(0.001);
+                    let pos = center + d * sx.min(sy);
+                    let perp = vec2(-d.y, d.x);
+                    draw_triangle(pos + d * 20.0, pos - d * 10.0 + perp * 12.0, pos - d * 10.0 - perp * 12.0, c);
+                    text_c("MOUSE", pos.x, pos.y + 34.0, 18.0, c);
+                }
+            }
+        }
+        if let Some(e) = self.exit {
+            let wp = w3(cc(e), 3.0);
+            let gold = col(0.13, 0.9, 0.75, 0.6 + 0.4 * (t * 5.0).sin().abs());
+            let center = vec2(SW / 2.0, SH / 2.0 + 20.0);
+            match cam.project(wp) {
+                Some(sp) if sp.x > 50.0 && sp.x < SW - 50.0 && sp.y > HUD + 30.0 && sp.y < SH - 70.0 => {
+                    text_c("EXIT", sp.x + 2.0, sp.y + 2.0, 30.0, Color::new(0.0, 0.0, 0.0, 0.6));
+                    text_c("EXIT", sp.x, sp.y, 30.0, gold);
+                }
+                other => {
+                    let target = other.unwrap_or(center + vec2(0.0, -300.0));
+                    let d = (target - center).try_normalize().unwrap_or(vec2(0.0, -1.0));
+                    let sx = (SW / 2.0 - 60.0) / d.x.abs().max(0.001);
+                    let sy = (SH / 2.0 - 110.0) / d.y.abs().max(0.001);
+                    let pos = center + d * sx.min(sy);
+                    let perp = vec2(-d.y, d.x);
+                    draw_triangle(pos + d * 22.0, pos - d * 10.0 + perp * 14.0, pos - d * 10.0 - perp * 14.0, gold);
+                    text_c("EXIT", pos.x, pos.y + 36.0, 20.0, gold);
+                }
+            }
+        }
+        if self.sprinting && self.state == State::Playing {
+            let center = vec2(SW / 2.0, SH / 2.0);
+            for _ in 0..18 {
+                let a = rnd(0.0, TAU);
+                let d = vec2(a.cos(), a.sin());
+                let r0 = rnd(260.0, 480.0);
+                draw_line(center.x + d.x * r0, center.y + d.y * r0, center.x + d.x * (r0 + rnd(40.0, 120.0)), center.y + d.y * (r0 + rnd(40.0, 120.0)), 2.0, Color::new(1.0, 1.0, 1.0, 0.12));
+            }
+        }
         for e in &self.enemies {
             if e.kind == EKind::Golem || e.kind == EKind::Turret {
                 let maxhp: i32 = if e.kind == EKind::Golem { 4 } else { 3 };
@@ -2387,11 +2987,23 @@ impl Game {
             let inset = i as f32 * 8.0;
             draw_rectangle_lines(inset, inset, SW - inset * 2.0, SH - inset * 2.0, 9.0, Color::new(0.0, 0.0, 0.02, a));
         }
+        if self.lives == 1 && self.state == State::Playing {
+            let a = 0.10 + 0.10 * (t * 6.0).sin().abs();
+            g.use_add();
+            for i in 0..6 {
+                let inset = i as f32 * 10.0;
+                draw_rectangle_lines(inset, inset, SW - inset * 2.0, SH - inset * 2.0, 12.0, Color::new(1.0, 0.1, 0.1, a * (1.0 - i as f32 / 6.0)));
+            }
+            g.use_plain();
+        }
         self.draw_hud(g);
         self.draw_overlays(g);
     }
 
     fn draw_hud(&self, g: &Gfx) {
+        if self.minimap && matches!(self.state, State::Playing | State::Paused | State::Perk) {
+            self.draw_minimap();
+        }
         let mg = self.magic();
         let th = self.theme();
         for i in 0..8 {
@@ -2424,10 +3036,17 @@ impl Game {
         draw_text(&format!("{}", self.score), x0, 54.0, 34.0 + self.score_pop * 12.0, WHITE);
         draw_text("LEVEL", x0 + 150.0, 24.0, 18.0, lab);
         draw_text(&format!("{}", self.level), x0 + 150.0, 54.0, 34.0, col(0.14, 0.9, 0.7, 1.0));
-        draw_text(self.level_name, x0 + 345.0, 24.0, 16.0, col(mg, 0.4, 0.7, 0.9));
+        draw_text("LIVES", x0 + 345.0, 24.0, 16.0, lab);
+        for i in 0..self.lives.max(0) {
+            draw_paw_icon(x0 + 352.0 + i as f32 * 17.0, 40.0, 6.5, col(0.97, 0.8, 0.65, 1.0));
+        }
+        for i in 0..self.quota() {
+            let done = i < self.level_mice;
+            draw_rectangle(x0 + 345.0 + i as f32 * 9.0, 52.0, 7.0, 5.0, if done { col(0.13, 0.9, 0.65, 1.0) } else { Color::new(1.0, 1.0, 1.0, 0.2) });
+        }
         draw_text("BEST", x0 + 250.0, 24.0, 18.0, lab);
         draw_text(&format!("{}", self.high.max(self.score)), x0 + 250.0, 54.0, 34.0, col(mg + 0.1, 0.7, 0.78, 1.0));
-        let cx = SW - 190.0;
+        let cx = SW - 170.0;
         if self.combo > 1 && self.state == State::Playing {
             let w = 140.0 * (self.combo_t / 3.0).clamp(0.0, 1.0);
             draw_text(&format!("COMBO x{}", self.combo.min(8)), cx, 26.0, 22.0, col(0.14, 0.95, 0.65, 1.0));
@@ -2478,6 +3097,11 @@ impl Game {
                     by -= 28.0;
                 }
             }
+            let sm = self.stamina_max();
+            draw_rectangle(20.0, SH - 88.0, 320.0, 14.0, Color::new(0.0, 0.0, 0.06, 0.6));
+            draw_rectangle(20.0, SH - 88.0, 320.0 * (self.stamina / sm).clamp(0.0, 1.0), 14.0, if self.sprinting { col(0.13, 0.9, 0.6, 1.0) } else { col(0.4, 0.6, 0.55, 0.9) });
+            draw_text("SPRINT  (SHIFT)", 26.0, SH - 77.0, 14.0, WHITE);
+            text_c(&format!("LEVEL {}  -  {}", self.level, self.level_name), SW / 2.0, SH - 56.0, 20.0, Color::new(1.0, 1.0, 1.0, 0.4));
             text_c(
                 &format!("C: camera ({})", CAM_NAMES[self.cam_mode]),
                 SW / 2.0,
@@ -2488,6 +3112,46 @@ impl Game {
             if self.cam_mode == 0 {
                 text_c("chase cam: LEFT / RIGHT turn the cat", SW / 2.0, SH - 34.0, 18.0, Color::new(1.0, 1.0, 1.0, 0.35));
             }
+        }
+    }
+
+    fn draw_minimap(&self) {
+        let s = (170.0 / self.cols as f32).min(120.0 / self.rows as f32);
+        let (w, h) = (self.cols as f32 * s, self.rows as f32 * s);
+        let (x0, y0) = (SW - w - 16.0, HUD + 12.0);
+        draw_rectangle(x0 - 5.0, y0 - 5.0, w + 10.0, h + 10.0, Color::new(0.0, 0.0, 0.06, 0.6));
+        draw_rectangle_lines(x0 - 5.0, y0 - 5.0, w + 10.0, h + 10.0, 2.0, col(self.magic(), 0.7, 0.6, 0.8));
+        let dot = |c: Vec2, r: f32, color: Color| draw_circle(x0 + c.x * s, y0 + c.y * s, r.max(1.2), color);
+        for b in &self.blocks {
+            draw_rectangle(x0 + b.x as f32 * s, y0 + b.y as f32 * s, s.max(1.5), s.max(1.5), col(self.theme(), 0.3, 0.45, 1.0));
+        }
+        for sp in &self.spikes {
+            let on = spike_ext(self.t, *sp) > 0.5;
+            dot(cc(*sp), s * 0.45, if on { col(0.0, 0.9, 0.55, 1.0) } else { col(0.0, 0.5, 0.3, 0.7) });
+        }
+        for (i, (a, b)) in self.tunnels.iter().enumerate() {
+            let hue = [0.5, 0.1, 0.85, 0.3][i % 4];
+            dot(cc(*a), s * 0.6, col(hue, 0.9, 0.6, 1.0));
+            dot(cc(*b), s * 0.6, col(hue, 0.9, 0.6, 1.0));
+        }
+        for b in &self.boulders {
+            dot(boulder_pos(b), s * 0.7, Color::new(0.7, 0.6, 0.5, 1.0));
+        }
+        for p in &self.pickups {
+            dot(pickup_pos(p), s * 0.55, col(p.kind.hue(), 0.9, 0.65, 1.0));
+        }
+        if let Some(e) = self.exit {
+            let c = cc(e);
+            let pr = s * (1.6 + 0.6 * (self.t * 4.0).sin().abs());
+            draw_circle_lines(x0 + c.x * s, y0 + c.y * s, pr, 2.0, col(0.13, 0.9, 0.7, 1.0));
+            dot(c, s * 0.8, col(0.13, 0.9, 0.7, 1.0));
+        }
+        dot(self.mouse_world(), s * 0.6, WHITE);
+        for e in &self.enemies {
+            dot(self.enemy_world(e), s * if e.kind == EKind::Golem { 1.0 } else { 0.7 }, col(0.0, 0.9, 0.55, 1.0));
+        }
+        for (i, c) in self.snake.iter().enumerate() {
+            dot(cc(*c), if i == 0 { s * 0.9 } else { s * 0.5 }, if i == 0 { col(0.08, 0.95, 0.7, 1.0) } else { col(0.08, 0.9, 0.55, 0.9) });
         }
     }
 
@@ -2520,19 +3184,32 @@ impl Game {
                 text_c("~ an enchanted midnight tale, now in three dimensions ~", cx, cy - 15.0, 28.0, col(mg, 0.6, 0.85, 1.0));
                 let a = 0.55 + 0.45 * (self.t * 4.0).sin();
                 text_c("PRESS SPACE TO START", cx, cy + 55.0, 36.0, Color::new(1.0, 1.0, 1.0, a));
-                text_c("Arrows / WASD: steer    SPACE: fire weapon    C: camera    P: pause    M: music", cx, cy + 105.0, 22.0, Color::new(1.0, 1.0, 1.0, 0.65));
+                text_c("Arrows / WASD: steer   SHIFT: sprint   SPACE: fire   C: camera   TAB: minimap   P: pause", cx, cy + 105.0, 22.0, Color::new(1.0, 1.0, 1.0, 0.65));
                 text_c(
-                    "Catch mice  |  grab boosts, weapons and prize chests  |  blast the gloom wisps!",
+                    "Catch the fleeing mice  |  fill the quota to open the exit  |  3 lives, a perk every level",
                     cx,
                     cy + 135.0,
                     20.0,
                     col(mg, 0.6, 0.8, 0.9),
                 );
+                if !self.scores.is_empty() {
+                    text_c("HIGH SCORES", cx, cy + 185.0, 22.0, col(mg, 0.6, 0.8, 0.9));
+                    for (i, sc) in self.scores.iter().enumerate() {
+                        text_c(&format!("{}.   {}", i + 1, sc), cx, cy + 210.0 + i as f32 * 22.0, 20.0, Color::new(1.0, 1.0, 1.0, 0.75));
+                    }
+                }
             }
             State::Paused => {
                 draw_rectangle(0.0, HUD, SW, SH, Color::new(0.0, 0.0, 0.05, 0.6));
                 text_c("TIME STOPS", cx, cy, 80.0, WHITE);
                 text_c("press P to resume the spell", cx, cy + 45.0, 26.0, Color::new(1.0, 1.0, 1.0, 0.7));
+                text_c(
+                    &format!("music {}%  ( - / = )      sfx {}%  ( [ / ] )      M: mute music      TAB: minimap", (mus_vol() * 100.0).round() as i32, (sfx_vol() * 100.0).round() as i32),
+                    cx,
+                    cy + 95.0,
+                    20.0,
+                    Color::new(1.0, 1.0, 1.0, 0.6),
+                );
             }
             State::Dead => {
                 if self.snake.is_empty() {
@@ -2559,11 +3236,50 @@ impl Game {
                     } else {
                         text_c(&format!("BEST  {}", self.high), cx, cy + 70.0, 28.0, with_a(Color::new(0.85, 0.8, 0.9, 1.0), k));
                     }
+                    if let Some(r) = self.rank {
+                        if !self.new_high {
+                            text_c(&format!("HIGH SCORE RANK #{}", r + 1), cx, cy + 100.0, 26.0, col(self.t * 2.0, 0.9, 0.7, k));
+                        }
+                    }
                     if self.over_t > 0.7 {
                         let a = 0.55 + 0.45 * (self.t * 4.0).sin();
                         text_c("PRESS SPACE TO CAST AGAIN", cx, cy + 125.0, 28.0, Color::new(1.0, 1.0, 1.0, a));
                     }
                 }
+            }
+            State::Perk => {
+                draw_rectangle(0.0, HUD, SW, SH, Color::new(0.0, 0.0, 0.06, 0.72));
+                g.use_add();
+                glow2(g, cx, cy - 150.0, 420.0, col(0.13, 0.8, 0.5, 0.18));
+                g.use_plain();
+                text_c("LEVEL CLEAR!", cx, cy - 190.0, 80.0, col(0.13, 0.9, 0.75, 1.0));
+                text_c(&format!("bonus +{}", self.clear_bonus), cx, cy - 150.0, 30.0, WHITE);
+                text_c("choose a perk", cx, cy - 115.0, 26.0, Color::new(1.0, 1.0, 1.0, 0.7));
+                let n = self.perk_choices.len();
+                let (cw, gap) = (270.0, 30.0);
+                let total = n as f32 * cw + (n as f32 - 1.0) * gap;
+                for (i, p) in self.perk_choices.iter().enumerate() {
+                    let x = cx - total / 2.0 + i as f32 * (cw + gap);
+                    let sel = i == self.perk_sel;
+                    let lift = if sel { -10.0 + (self.t * 4.0).sin() * 3.0 } else { 0.0 };
+                    let y = cy - 90.0 + lift;
+                    let hue = p.hue();
+                    if sel {
+                        g.use_add();
+                        glow2(g, x + cw / 2.0, y + 110.0, 230.0, col(hue, 0.9, 0.55, 0.35));
+                        g.use_plain();
+                    }
+                    draw_rectangle(x, y, cw, 230.0, Color::new(0.02, 0.02, 0.1, 0.88));
+                    draw_rectangle_lines(x, y, cw, 230.0, if sel { 4.0 } else { 2.0 }, col(hue, 0.9, 0.6, if sel { 1.0 } else { 0.5 }));
+                    g.use_add();
+                    glow2(g, x + cw / 2.0, y + 60.0, 55.0, col(hue, 0.9, 0.6, 0.6));
+                    g.use_plain();
+                    draw_circle(x + cw / 2.0, y + 60.0, 24.0, col(hue, 0.9, 0.65, 1.0));
+                    text_c(&format!("{}", i + 1), x + cw / 2.0, y + 70.0, 32.0, BLACK);
+                    text_c(p.name(), x + cw / 2.0, y + 135.0, 30.0, col(hue, 0.8, 0.8, 1.0));
+                    text_c(p.desc(), x + cw / 2.0, y + 175.0, 16.0, Color::new(1.0, 1.0, 1.0, 0.85));
+                }
+                text_c("press 1 / 2 / 3   or   LEFT / RIGHT + ENTER", cx, cy + 175.0, 22.0, Color::new(1.0, 1.0, 1.0, 0.55 + 0.3 * (self.t * 4.0).sin()));
             }
             State::Playing => {
                 if self.freeze > 0.0 {
@@ -3134,16 +3850,90 @@ async fn main() {
         gem: load(audio::sfx_gem(), 1.0).await,
         portal: load(audio::sfx_portal(), 1.0).await,
         spit: load(audio::sfx_spit(), 1.0).await,
+        select: load(audio::sfx_select(), 1.0).await,
+        tick: load(audio::sfx_tick(), 1.0).await,
+        exitg: load(audio::sfx_exit(), 1.0).await,
+        clear: load(audio::sfx_clear(), 1.0).await,
+        life: load(audio::sfx_life(), 1.0).await,
+        sprint: load(audio::sfx_sprint(), 1.0).await,
+        heart: load(audio::sfx_heart(), 1.0).await,
+        layer: load(audio::music_layer(), 1.6).await,
+        amb: load(audio::ambient(), 1.4).await,
     };
-    play_sound(&snd.music, PlaySoundParams { looped: true, volume: MUSIC_VOL });
+    // base music + action layer start together so they stay in sync; ambience loops underneath
+    play_sound(&snd.music, PlaySoundParams { looped: true, volume: mus_vol() });
+    play_sound(&snd.layer, PlaySoundParams { looped: true, volume: 0.0 });
+    play_sound(&snd.amb, PlaySoundParams { looped: true, volume: mus_vol() * 0.55 });
 
-    let high = std::fs::read_to_string("longcat3d_highscore.txt").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-    let mut game = Game::new(high);
+    let mut scores: Vec<u32> = std::fs::read_to_string("longcat3d_scores.txt")
+        .map(|t| t.lines().filter_map(|l| l.trim().parse().ok()).collect())
+        .unwrap_or_default();
+    if scores.is_empty() {
+        if let Some(h) = std::fs::read_to_string("longcat3d_highscore.txt").ok().and_then(|s| s.trim().parse::<u32>().ok()) {
+            if h > 0 {
+                scores.push(h);
+            }
+        }
+    }
+    scores.sort_by(|a, b| b.cmp(a));
+    scores.truncate(5);
+    let mut game = Game::new(scores);
 
     loop {
-        let dt = get_frame_time().min(0.05);
+        let rdt = get_frame_time().min(0.05);
+        game.real_tick(rdt);
+        let dt = rdt * game.time_scale();
         game.update(dt, &snd);
+        game.apply_audio(&snd);
         game.draw(&gfx);
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn layouts_are_playable() {
+        for level in 1..=12u32 {
+            for _ in 0..5 {
+                let l = make_layout(level);
+                let (w, h) = (l.cols, l.rows);
+                let mut blocked = vec![false; (w * h) as usize];
+                for b in &l.blocks {
+                    assert!(b.x >= 0 && b.y >= 0 && b.x < w && b.y < h, "block outside arena");
+                    blocked[(b.y * w + b.x) as usize] = true;
+                }
+                let start = ivec2(w / 4 + 2, h / 2);
+                assert!(!blocked[(start.y * w + start.x) as usize], "start blocked");
+                let mut seen = vec![false; blocked.len()];
+                let mut stack = vec![start];
+                seen[(start.y * w + start.x) as usize] = true;
+                while let Some(c) = stack.pop() {
+                    let mut nb = vec![c + ivec2(1, 0), c + ivec2(-1, 0), c + ivec2(0, 1), c + ivec2(0, -1)];
+                    for (a, b) in &l.tunnels {
+                        if *a == c {
+                            nb.push(*b);
+                        }
+                        if *b == c {
+                            nb.push(*a);
+                        }
+                    }
+                    for n in nb {
+                        if n.x >= 0 && n.y >= 0 && n.x < w && n.y < h {
+                            let i = (n.y * w + n.x) as usize;
+                            if !blocked[i] && !seen[i] {
+                                seen[i] = true;
+                                stack.push(n);
+                            }
+                        }
+                    }
+                }
+                let free = blocked.iter().filter(|b| !**b).count();
+                let reach = seen.iter().filter(|s| **s).count();
+                assert!(reach * 100 >= free * 90, "level {} only {}/{} reachable", level, reach, free);
+            }
+        }
     }
 }

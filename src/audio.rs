@@ -514,6 +514,168 @@ pub fn sfx_spit() -> Vec<f32> {
     b
 }
 
+/// Percussive / driving layer that fades in with the action. Same length and tempo as `music()`.
+pub fn music_layer() -> Vec<f32> {
+    let bpm = 92.0;
+    let beat = 60.0 / bpm;
+    let bar = beat * 4.0;
+    let roots = [45.0, 41.0, 48.0, 43.0, 45.0, 41.0, 43.0, 45.0];
+    let minors = [true, false, false, false, true, false, false, true];
+    let mut b: Vec<f32> = Vec::new();
+    for bi in 0..8 {
+        let t0 = bi as f32 * bar;
+        let root = roots[bi];
+        let third = if minors[bi] { 3.0 } else { 4.0 };
+        let chord = [0.0, third, 7.0, 12.0];
+        for k in 0..4 {
+            let tt = t0 + k as f32 * beat;
+            tone(&mut b, tt, 0.2, 140.0, 38.0, 0.55, Wave::Sine, 2.0);
+            if k % 2 == 1 {
+                tone(&mut b, tt, 0.14, 6500.0, 6500.0, 0.2, Wave::Noise, 2.0);
+                tone(&mut b, tt, 0.12, 230.0, 130.0, 0.28, Wave::Sine, 2.0);
+            }
+        }
+        for k in 0..16 {
+            let tt = t0 + k as f32 * beat * 0.25;
+            let v = if k % 4 == 2 { 0.06 } else { 0.03 };
+            tone(&mut b, tt, 0.03, 9500.0, 9500.0, v, Wave::Noise, 3.0);
+        }
+        for k in 0..8 {
+            let tt = t0 + k as f32 * beat * 0.5;
+            let n = root + if k % 4 == 3 { 12.0 } else { 0.0 };
+            tone(&mut b, tt, beat * 0.42, mtof(n), mtof(n), 0.26, Wave::Tri, 1.6);
+        }
+        for k in 0..16 {
+            let tt = t0 + k as f32 * beat * 0.25;
+            let m = root + 36.0 + chord[k % 4] + if (k / 4) % 2 == 1 { 12.0 } else { 0.0 };
+            pluck(&mut b, tt, beat * 0.6, mtof(m), 0.045);
+        }
+        if bi == 3 || bi == 7 {
+            whoosh(&mut b, t0 + beat * 2.0, beat * 2.0, 300.0, 9000.0, 0.2, 0.9);
+            for j in 0..4 {
+                tone(&mut b, t0 + beat * 3.0 + j as f32 * beat * 0.25, 0.15, 200.0 - j as f32 * 25.0, 70.0, 0.4, Wave::Sine, 2.0);
+            }
+        }
+    }
+    let total = (bar * 8.0 * SR as f32) as usize;
+    b.resize(total, 0.0);
+    let mut twice = b.clone();
+    twice.extend_from_slice(&b);
+    reverb(&mut twice, 0.0, 0.3);
+    let mut out = twice[total..2 * total].to_vec();
+    let fade = 128.min(out.len());
+    let len = out.len();
+    for i in 0..fade {
+        out[len - 1 - i] *= i as f32 / fade as f32;
+        out[i] *= i as f32 / fade as f32;
+    }
+    out
+}
+
+/// Quiet looping ambience: drone, wind and far-off chimes.
+pub fn ambient() -> Vec<f32> {
+    let dur = 14.0;
+    let mut b: Vec<f32> = vec![];
+    shimmer(&mut b, 0.0, dur, mtof(33.0), 0.12);
+    shimmer(&mut b, 0.0, dur, mtof(40.0), 0.08);
+    shimmer(&mut b, 0.0, dur, mtof(45.0), 0.06);
+    whoosh(&mut b, 0.5, 6.0, 300.0, 900.0, 0.12, 0.5);
+    whoosh(&mut b, 7.0, 6.5, 900.0, 250.0, 0.12, 0.5);
+    let mut r = Rng(0xA11B1);
+    for k in 0..6 {
+        let st = 1.0 + k as f32 * 2.2 + (r.next() * 0.5 + 0.5) * 0.8;
+        let m = penta(((r.next() * 0.5 + 0.5) * 8.0) as usize + 6);
+        bell(&mut b, st, 3.0, mtof(m), 0.05);
+    }
+    let total = (dur * SR as f32) as usize;
+    b.resize(total, 0.0);
+    let mut twice = b.clone();
+    twice.extend_from_slice(&b);
+    reverb(&mut twice, 0.0, 0.6);
+    let mut out = twice[total..2 * total].to_vec();
+    let fade = 128.min(out.len());
+    let len = out.len();
+    for i in 0..fade {
+        out[len - 1 - i] *= i as f32 / fade as f32;
+        out[i] *= i as f32 / fade as f32;
+    }
+    out
+}
+
+pub fn sfx_select() -> Vec<f32> {
+    let mut b = vec![];
+    for (i, m) in [84.0, 88.0, 91.0, 96.0].iter().enumerate() {
+        bell(&mut b, i as f32 * 0.05, 1.0, mtof(*m), 0.16);
+    }
+    pluck(&mut b, 0.0, 0.5, mtof(72.0), 0.25);
+    shimmer(&mut b, 0.0, 0.8, mtof(88.0), 0.05);
+    reverb(&mut b, 0.7, 0.4);
+    b
+}
+
+pub fn sfx_tick() -> Vec<f32> {
+    let mut b = vec![];
+    bell(&mut b, 0.0, 0.25, mtof(96.0), 0.12);
+    reverb(&mut b, 0.2, 0.3);
+    b
+}
+
+pub fn sfx_exit() -> Vec<f32> {
+    let mut b = vec![];
+    whoosh(&mut b, 0.0, 0.9, 200.0, 8000.0, 0.3, 0.9);
+    for m in [60.0, 64.0, 67.0, 72.0] {
+        choir(&mut b, 0.2, 2.2, mtof(m), 0.1);
+    }
+    for k in 0..6 {
+        bell(&mut b, 0.3 + k as f32 * 0.08, 1.5, mtof(penta(8 + k)), 0.13);
+    }
+    bell(&mut b, 0.0, 2.5, mtof(48.0), 0.3);
+    shimmer(&mut b, 0.2, 2.0, mtof(84.0), 0.06);
+    reverb(&mut b, 1.4, 0.5);
+    b
+}
+
+pub fn sfx_clear() -> Vec<f32> {
+    let mut b = vec![];
+    for (i, m) in [72.0, 76.0, 79.0, 84.0, 88.0, 91.0, 96.0, 100.0].iter().enumerate() {
+        bell(&mut b, i as f32 * 0.09, 1.8, mtof(*m), 0.14);
+        pluck(&mut b, i as f32 * 0.09, 1.0, mtof(*m - 12.0), 0.2);
+    }
+    for m in [60.0, 64.0, 67.0, 72.0] {
+        choir(&mut b, 0.4, 2.4, mtof(m), 0.1);
+    }
+    shimmer(&mut b, 0.4, 2.4, mtof(91.0), 0.06);
+    whoosh(&mut b, 0.0, 0.6, 400.0, 9000.0, 0.2, 0.8);
+    reverb(&mut b, 1.6, 0.5);
+    b
+}
+
+pub fn sfx_life() -> Vec<f32> {
+    let mut b = vec![];
+    for k in 0..10 {
+        pluck(&mut b, k as f32 * 0.05, 0.8, mtof(penta(3 + k)), 0.25);
+    }
+    bell(&mut b, 0.5, 1.2, mtof(100.0), 0.16);
+    bell(&mut b, 0.58, 1.2, mtof(103.0), 0.14);
+    shimmer(&mut b, 0.2, 1.2, mtof(88.0), 0.06);
+    reverb(&mut b, 0.9, 0.45);
+    b
+}
+
+pub fn sfx_sprint() -> Vec<f32> {
+    let mut b = vec![];
+    whoosh(&mut b, 0.0, 0.3, 1500.0, 6000.0, 0.3, 0.3);
+    tone(&mut b, 0.0, 0.1, 300.0, 900.0, 0.1, Wave::Sine, 1.5);
+    b
+}
+
+pub fn sfx_heart() -> Vec<f32> {
+    let mut b = vec![];
+    tone(&mut b, 0.0, 0.12, 80.0, 38.0, 0.7, Wave::Sine, 2.0);
+    tone(&mut b, 0.18, 0.12, 70.0, 35.0, 0.55, Wave::Sine, 2.0);
+    b
+}
+
 /// Ethereal 8-bar loop: harp arpeggios, shimmering pads, choir swells, celesta melody, heartbeat and shaker.
 pub fn music() -> Vec<f32> {
     let bpm = 92.0;
@@ -600,6 +762,10 @@ mod tests {
         let m = super::music();
         assert!(m.len() > 800_000);
         assert!(m.iter().all(|x| x.is_finite()));
+        let ml = super::music_layer();
+        assert_eq!(ml.len(), m.len());
+        assert!(ml.iter().all(|x| x.is_finite()));
+        assert!(super::ambient().iter().all(|x| x.is_finite()));
         let mut all = vec![
             super::sfx_die(),
             super::sfx_fish(),
@@ -620,6 +786,13 @@ mod tests {
             super::sfx_gem(),
             super::sfx_portal(),
             super::sfx_spit(),
+            super::sfx_select(),
+            super::sfx_tick(),
+            super::sfx_exit(),
+            super::sfx_clear(),
+            super::sfx_life(),
+            super::sfx_sprint(),
+            super::sfx_heart(),
         ];
         for c in 0..8 {
             all.push(super::sfx_eat(c));
